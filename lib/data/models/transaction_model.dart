@@ -1,0 +1,115 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:equatable/equatable.dart';
+
+enum TransactionType {
+  contributionPayment,
+  arisanPayment,
+  arisanWin,
+  withdrawal,
+  deposit,
+  penalty,
+  expense, // Pengeluaran kas
+}
+
+class TransactionModel extends Equatable {
+  final String id;
+  final String tenantId;
+  final String? memberId;
+  final String? memberName;
+  final TransactionType type;
+  final double amount;
+  final String description;
+  final String? referenceId; // ID of related contribution/arisan
+  final DateTime createdAt;
+  final String createdBy;
+
+  const TransactionModel({
+    required this.id,
+    required this.tenantId,
+    this.memberId,
+    this.memberName,
+    required this.type,
+    required this.amount,
+    required this.description,
+    this.referenceId,
+    required this.createdAt,
+    required this.createdBy,
+  });
+
+  bool get isCredit =>
+      type == TransactionType.contributionPayment ||
+      type == TransactionType.arisanPayment ||
+      type == TransactionType.deposit ||
+      type == TransactionType.penalty;
+
+  bool get isDebit =>
+      type == TransactionType.arisanWin || 
+      type == TransactionType.withdrawal ||
+      type == TransactionType.expense;
+
+  factory TransactionModel.fromFirestore(DocumentSnapshot doc) {
+    final data = doc.data() as Map<String, dynamic>;
+    return TransactionModel(
+      id: doc.id,
+      tenantId: data['tenantId'] ?? '',
+      memberId: data['memberId'],
+      memberName: data['memberName'],
+      type: TransactionType.values.firstWhere(
+        (e) => e.name == data['type'],
+        orElse: () => TransactionType.deposit,
+      ),
+      amount: (data['amount'] ?? 0).toDouble(),
+      description: data['description'] ?? '',
+      referenceId: data['referenceId'],
+      createdAt: (data['createdAt'] as Timestamp).toDate(),
+      createdBy: data['createdBy'] ?? '',
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'tenantId': tenantId,
+      'memberId': memberId,
+      'memberName': memberName,
+      'type': type.name,
+      'amount': amount,
+      'description': description,
+      'referenceId': referenceId,
+      'createdAt': Timestamp.fromDate(createdAt),
+      'createdBy': createdBy,
+    };
+  }
+
+  String get typeLabel {
+    switch (type) {
+      case TransactionType.contributionPayment:
+        return 'Iuran Kas';
+      case TransactionType.arisanPayment:
+        return 'Bayar Arisan';
+      case TransactionType.arisanWin:
+        return 'Menang Arisan';
+      case TransactionType.withdrawal:
+        return 'Penarikan';
+      case TransactionType.deposit:
+        return 'Setoran';
+      case TransactionType.penalty:
+        return 'Denda';
+      case TransactionType.expense:
+        return 'Pengeluaran';
+    }
+  }
+
+  @override
+  List<Object?> get props => [
+        id,
+        tenantId,
+        memberId,
+        memberName,
+        type,
+        amount,
+        description,
+        referenceId,
+        createdAt,
+        createdBy,
+      ];
+}
