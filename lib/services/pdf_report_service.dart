@@ -207,12 +207,19 @@ class PdfReportService {
     final pdf = pw.Document();
 
     // 1. Calculate Initial Balance (Saldo Awal)
-    // Income before period
-    final prevIncome = contributions
+    // Income before period (Contributions + Deposits)
+    final prevContribIncome = contributions
         .where((c) => c.status == ContributionStatus.paid && 
                       c.paidAt != null && 
                       c.paidAt!.isBefore(periodStart))
         .fold<double>(0, (sum, c) => sum + c.totalAmount);
+
+    final prevDepositIncome = transactions
+        .where((t) => t.type == TransactionType.deposit && 
+                      t.createdAt.isBefore(periodStart))
+        .fold<double>(0, (sum, t) => sum + t.amount);
+        
+    final prevIncome = prevContribIncome + prevDepositIncome;
         
     // Expense before period
     final prevExpense = transactions
@@ -222,7 +229,7 @@ class PdfReportService {
         
     final initialBalance = prevIncome - prevExpense;
 
-    // 2. Calculate Current Period Income
+    // 2. Calculate Current Period Income (Contributions + Deposits)
     final currentPaidContributions = contributions.where((c) => 
         c.status == ContributionStatus.paid && 
         c.paidAt != null && 
@@ -230,7 +237,17 @@ class PdfReportService {
         !c.paidAt!.isAfter(periodEnd)
     ).toList();
     
-    final currentIncome = currentPaidContributions.fold<double>(0, (sum, c) => sum + c.totalAmount);
+    final currentContribIncome = currentPaidContributions.fold<double>(0, (sum, c) => sum + c.totalAmount);
+
+    final currentDeposits = transactions.where((t) => 
+        t.type == TransactionType.deposit && 
+        !t.createdAt.isBefore(periodStart) && 
+        !t.createdAt.isAfter(periodEnd)
+    ).toList();
+
+    final currentDepositIncome = currentDeposits.fold<double>(0, (sum, t) => sum + t.amount);
+    
+    final currentIncome = currentContribIncome + currentDepositIncome;
 
     // 3. Calculate Current Period Expenses
     final currentExpenses = transactions.where((t) => 
@@ -305,9 +322,17 @@ class PdfReportService {
           if (currentPaidContributions.isNotEmpty)
             _buildContributionTable(currentPaidContributions)
           else
-            pw.Text('Tidak ada pemasukan periode ini', style: const pw.TextStyle(color: PdfColors.grey)),
+            pw.Text('Tidak ada pemasukan iuran periode ini', style: const pw.TextStyle(color: PdfColors.grey)),
           
           pw.SizedBox(height: 20),
+
+          // Deposit Section
+          if (currentDeposits.isNotEmpty) ...[
+            pw.Text('Rincian Pemasukan Lainnya', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 14)),
+            pw.SizedBox(height: 8),
+            _buildExpenseTable(currentDeposits), // Re-using expense table format (Date, Desc, Amount)
+            pw.SizedBox(height: 20),
+          ],
 
           // Expense Section
           pw.Text('Rincian Pengeluaran', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 14)),
@@ -370,6 +395,94 @@ class PdfReportService {
         currencyFormat.format(c.totalAmount),
         c.status == ContributionStatus.paid ? 'Lunas' : 'Belum',
       ]).toList(),
+    );
+  }
+  // Generate Single Receipt
+  Future<void> generateReceipt({
+    required String tenantName,
+    required ContributionModel contribution,
+  }) async {
+    final pdf = pw.Document();
+
+    pdf.addPage(
+      pw.Page(
+        pageFormat: PdfPageFormat.a6, // Small receipt size
+        margin: const pw.EdgeInsets.all(20),
+        build: (context) {
+          return pw.Container(
+            decoration: pw.BoxDecoration(
+              border: pw.Border.all(color: PdfColors.grey300),
+              borderRadius: pw.BorderRadius.circular(10),
+            ),
+            padding: const pw.EdgeInsets.all(16),
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.center,
+              children: [
+                // Header
+                pw.Text(tenantName, style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16)),
+                pw.SizedBox(height: 4),
+                pw.Text('Kwitansi Pembayaran', style: const pw.TextStyle(fontSize: 12, color: PdfColors.grey700)),
+                pw.Divider(),
+                pw.SizedBox(height: 10),
+
+                // Details
+                _buildReceiptRow('No. Transaksi', '#${contribution.uniqueCode}'),
+                _buildReceiptRow('Tanggal Bayar', contribution.paidAt != null ? dateFormat.format(contribution.paidAt!) : '-'),
+                _buildReceiptRow('Diterima Dari', contribution.memberName),
+                pw.SizedBox(height: 10),
+                pw.Divider(borderStyle: pw.BorderStyle.dashed),
+                pw.SizedBox(height: 10),
+
+                // Amount Section
+                _buildReceiptRow('Iuran Periode', dateFormat.format(contribution.periodDate)),
+                pw.SizedBox(height: 8),
+                pw.Row(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  children: [
+                    pw.Text('Total Bayar', style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
+                    pw.Text(currencyFormat.format(contribution.totalAmount), style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16)),
+                  ],
+                ),
+                
+                // Note if any
+                if (contribution.notes != null && contribution.notes!.isNotEmpty) ...[
+                   pw.SizedBox(height: 10),
+                   pw.Text('Catatan: ${contribution.notes}', style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey, fontStyle: pw.FontStyle.italic)),
+                ],
+
+                pw.Spacer(),
+                
+                // Footer / Validated
+                pw.Container(
+                  padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: pw.BoxDecoration(
+                    border: pw.Border.all(color: PdfColors.green),
+                    borderRadius: pw.BorderRadius.circular(4),
+                  ),
+                  child: pw.Text('LUNAS / VERIFIED', style: pw.TextStyle(color: PdfColors.green, fontWeight: pw.FontWeight.bold, fontSize: 10)),
+                ),
+                pw.SizedBox(height: 8),
+                pw.Text('Terima kasih atas pembayaran Anda', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey)),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+
+    await Printing.layoutPdf(onLayout: (format) async => pdf.save());
+  }
+
+  pw.Widget _buildReceiptRow(String label, String value) {
+    return pw.Padding(
+      padding: const pw.EdgeInsets.symmetric(vertical: 2),
+      child: pw.Row(
+        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+        children: [
+          pw.Text(label, style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
+          pw.Text(value, style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+        ],
+      ),
     );
   }
 }

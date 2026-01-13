@@ -7,9 +7,15 @@ import 'package:microfintech/presentation/pages/dashboard/dashboard_page.dart';
 import 'package:microfintech/presentation/pages/dashboard/main_shell.dart';
 import 'package:microfintech/presentation/pages/member/member_list_page.dart';
 import 'package:microfintech/presentation/pages/contribution/contribution_list_page.dart';
+import 'package:microfintech/presentation/pages/contribution/submit_payment_page.dart';
 import 'package:microfintech/presentation/pages/arisan/arisan_list_page.dart';
 import 'package:microfintech/presentation/pages/transaction/transaction_list_page.dart';
 import 'package:microfintech/presentation/pages/admin/pending_users_page.dart';
+import 'package:microfintech/presentation/pages/admin/pending_payments_page.dart';
+import 'package:microfintech/presentation/pages/admin/tenant_settings_page.dart';
+import 'package:microfintech/presentation/pages/admin/tenant_settings_page.dart';
+import 'package:microfintech/presentation/pages/emergency/emergency_alert_page.dart';
+import 'package:microfintech/presentation/pages/emergency/emergency_overlay_page.dart';
 
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -23,7 +29,8 @@ final GoRouter appRouter = GoRouter(
     final isLoggingIn = state.matchedLocation == '/login' || state.matchedLocation == '/register';
 
     if (!isLoggedIn && !isLoggingIn) return '/login';
-    if (isLoggedIn && isLoggingIn) return '/dashboard';
+    // Redirect to Tenant Selection first (it will auto-forward to dashboard if prefs exist)
+    if (isLoggedIn && isLoggingIn) return '/tenant-selection';
 
     return null;
   },
@@ -52,6 +59,54 @@ final GoRouter appRouter = GoRouter(
       path: '/pending-users',
       name: 'pending-users',
       builder: (context, state) => const PendingUsersPage(),
+    ),
+    GoRoute(
+      path: '/pending-payments',
+      name: 'pending-payments',
+      builder: (context, state) => const PendingPaymentsPage(),
+    ),
+    GoRoute(
+      path: '/tenant-settings',
+      name: 'tenant-settings',
+      builder: (context, state) => const TenantSettingsPage(),
+    ),
+    
+    // Emergency Alert
+    GoRoute(
+      path: '/emergency-alert',
+      name: 'emergency-alert',
+      builder: (context, state) => const EmergencyAlertPage(),
+    ),
+    
+    // Emergency Overlay (Full Screen)
+    GoRoute(
+      path: '/emergency-overlay',
+      name: 'emergency-overlay',
+      builder: (context, state) {
+        final data = state.extra as Map<String, dynamic>? ?? {};
+        return EmergencyOverlayPage(data: data);
+      },
+    ),
+    
+    // Payment submission
+    GoRoute(
+      path: '/submit-payment/bulk/:tenantId',
+      name: 'submit-payment-bulk',
+      builder: (context, state) {
+        final ids = state.extra as List<String>;
+        return SubmitPaymentPage(
+          contributionIds: ids,
+          tenantId: state.pathParameters['tenantId']!,
+        );
+      },
+    ),
+    GoRoute(
+      path: '/submit-payment/:contributionId/:tenantId',
+      name: 'submit-payment',
+      builder: (context, state) => SubmitPaymentPage(
+        contributionIds: [state.pathParameters['contributionId']!],
+        tenantId: state.pathParameters['tenantId']!,
+      ),
     ),
     
     // Main App Shell with Bottom Navigation

@@ -5,6 +5,7 @@ import 'package:microfintech/data/models/member_model.dart';
 import 'package:microfintech/data/models/contribution_model.dart';
 import 'package:microfintech/data/models/arisan_model.dart';
 import 'package:microfintech/data/models/transaction_model.dart';
+import 'package:microfintech/data/models/emergency_alert_model.dart';
 
 class FirestoreService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -45,6 +46,13 @@ class FirestoreService {
     final doc = await _usersRef(tenantId).doc(userId).get();
     if (!doc.exists) return null;
     return UserModel.fromFirestore(doc);
+  }
+
+  Stream<UserModel?> getUserStream(String tenantId, String userId) {
+    return _usersRef(tenantId).doc(userId).snapshots().map((doc) {
+      if (!doc.exists) return null;
+      return UserModel.fromFirestore(doc);
+    });
   }
 
   Stream<List<UserModel>> getUsersStream(String tenantId) {
@@ -112,10 +120,31 @@ class FirestoreService {
     return null;
   }
 
-  // Get user's tenant ID
+  // Get all tenants the user belongs to
+  // Get all tenants the user belongs to
+  Future<List<Map<String, dynamic>>> getUserTenants(String uid) async {
+    final tenantsSnapshot = await _tenantsRef.get();
+    final List<Map<String, dynamic>> userTenants = [];
+    
+    for (var tenantDoc in tenantsSnapshot.docs) {
+      final userDoc = await _usersRef(tenantDoc.id).doc(uid).get();
+      if (userDoc.exists) {
+        final userData = userDoc.data();
+        userTenants.add({
+          'tenantId': tenantDoc.id,
+          'tenantName': tenantDoc.data()['name'],
+          'role': userData?['role'] ?? 'anggota',
+        });
+      }
+    }
+    return userTenants;
+  }
+
+  // Get user's tenant ID (Legacy: returns first found)
   Future<String?> getUserTenantId(String uid) async {
-    final user = await findUserByUid(uid);
-    return user?.tenantId;
+    final tenants = await getUserTenants(uid);
+    if (tenants.isEmpty) return null;
+    return tenants.first['tenantId']; // Default to first
   }
 
   // ==================== MEMBERS ====================
@@ -142,7 +171,20 @@ class FirestoreService {
   }
 
   Future<void> deleteMember(String tenantId, String memberId) async {
+    // 1. Get member data first to find linkedUserId
+    final memberDoc = await _membersRef(tenantId).doc(memberId).get();
+    if (!memberDoc.exists) return;
+    
+    final memberData = memberDoc.data();
+    final linkedUserId = memberData?['linkedUserId'] as String?;
+
+    // 2. Delete member
     await _membersRef(tenantId).doc(memberId).delete();
+
+    // 3. If linked to a user, delete the user as well
+    if (linkedUserId != null) {
+      await _usersRef(tenantId).doc(linkedUserId).delete();
+    }
   }
 
   // Find member by phone number (for hybrid registration matching)
@@ -198,6 +240,14 @@ class FirestoreService {
     return UserModel.fromFirestore(doc);
   }
 
+  // Save FCM Device Token
+  Future<void> saveDeviceToken(String tenantId, String uid, String token) async {
+    await _usersRef(tenantId).doc(uid).update({
+      'fcmToken': token,
+      'lastTokenUpdate': Timestamp.now(),
+    });
+  }
+
   // ==================== CONTRIBUTIONS ====================
   
   CollectionReference<Map<String, dynamic>> _contributionsRef(String tenantId) => 
@@ -243,6 +293,180 @@ class FirestoreService {
     await _contributionsRef(tenantId)
         .doc(contribution.id)
         .update(contribution.toMap());
+  }
+
+  // ==================== PAYMENT VERIFICATION ====================
+
+  // Get next unique code and increment counter (loops 1-99)
+  Future<int> getNextUniqueCode(String tenantId) async {
+    final tenant = await getTenant(tenantId);
+    if (tenant == null) return 1;
+    
+    // Loop 1-99: after 99, goes back to 1
+    final currentCounter = tenant.config.uniqueCodeCounter;
+    final nextCode = (currentCounter % 99) + 1;
+    
+    // Update the counter in tenant config
+    await _tenantsRef.doc(tenantId).update({
+      'config.uniqueCodeCounter': currentCounter + 1,
+    });
+    
+    return nextCode;
+  }
+
+
+  // Assign unique code to contributions when member opens payment page
+  // Returns the unique code assigned (same for all contributions in the list)
+  Future<int> assignUniqueCodeForPayment(
+    String tenantId,
+    List<String> contributionIds,
+  ) async {
+    // Check if first contribution already has a unique code
+    final firstContrib = await getContribution(tenantId, contributionIds.first);
+    if (firstContrib != null && firstContrib.uniqueCode > 0) {
+      return firstContrib.uniqueCode; // Already assigned, return existing
+    }
+
+    // Generate new unique code
+    final uniqueCode = await getNextUniqueCode(tenantId);
+    
+    // Update all contributions with the same unique code
+    final batch = _db.batch();
+    for (final id in contributionIds) {
+      final docRef = _contributionsRef(tenantId).doc(id);
+      batch.update(docRef, {'uniqueCode': uniqueCode});
+    }
+    await batch.commit();
+    
+    return uniqueCode;
+  }
+
+  // Member submits payment proof
+  Future<void> submitPayment(
+    String tenantId,
+    String contributionId,
+    String paymentProofUrl,
+  ) async {
+    await _contributionsRef(tenantId).doc(contributionId).update({
+      'status': ContributionStatus.submitted.name,
+      'paymentProofUrl': paymentProofUrl,
+      'submittedAt': Timestamp.now(),
+      'rejectReason': null, // Clear previous reject reason if any
+    });
+  }
+
+  // Member submits bulk payment proof (uniqueCode already assigned when page opened)
+  Future<void> submitBulkPayment(
+    String tenantId,
+    List<String> contributionIds,
+    String paymentProofUrl,
+  ) async {
+    final batch = _db.batch();
+    final submittedAt = Timestamp.now();
+
+    for (final id in contributionIds) {
+      final docRef = _contributionsRef(tenantId).doc(id);
+      batch.update(docRef, {
+        'status': ContributionStatus.submitted.name,
+        'paymentProofUrl': paymentProofUrl,
+        'submittedAt': submittedAt,
+        'rejectReason': null,
+      });
+    }
+
+    await batch.commit();
+  }
+
+
+  // Get pending payments for admin verification
+  Stream<List<ContributionModel>> getPendingPaymentsStream(String tenantId) {
+    return _contributionsRef(tenantId)
+        .where('status', isEqualTo: ContributionStatus.submitted.name)
+        .snapshots()
+        .map((snapshot) => snapshot.docs
+            .map((doc) => ContributionModel.fromFirestore(doc))
+            .toList());
+  }
+
+  // Admin approves payment
+  Future<void> approvePayment(
+    String tenantId,
+    String contributionId,
+    String adminId,
+  ) async {
+    await _contributionsRef(tenantId).doc(contributionId).update({
+      'status': ContributionStatus.paid.name,
+      'paidAt': Timestamp.now(),
+      'verifiedBy': adminId,
+    });
+  }
+
+  // Admin approves bulk payment (grouped by unique code or manually selected)
+  Future<void> approveBulkPayment(
+    String tenantId,
+    List<String> contributionIds,
+    String adminId,
+  ) async {
+    final batch = _db.batch();
+    final paidAt = Timestamp.now();
+
+    for (final id in contributionIds) {
+      final docRef = _contributionsRef(tenantId).doc(id);
+      batch.update(docRef, {
+        'status': ContributionStatus.paid.name,
+        'paidAt': paidAt,
+        'verifiedBy': adminId,
+      });
+    }
+    await batch.commit();
+  }
+
+  // Admin rejects payment with reason
+  Future<void> rejectPayment(
+    String tenantId,
+    String contributionId,
+    String adminId,
+    String reason,
+  ) async {
+    await _contributionsRef(tenantId).doc(contributionId).update({
+      'status': ContributionStatus.rejected.name,
+      'verifiedBy': adminId,
+      'rejectReason': reason,
+    });
+  }
+
+  // Admin rejects bulk payment
+  Future<void> rejectBulkPayment(
+    String tenantId,
+    List<String> contributionIds,
+    String adminId,
+    String reason,
+  ) async {
+    final batch = _db.batch();
+
+    for (final id in contributionIds) {
+      final docRef = _contributionsRef(tenantId).doc(id);
+      batch.update(docRef, {
+        'status': ContributionStatus.rejected.name,
+        'verifiedBy': adminId,
+        'rejectReason': reason,
+      });
+    }
+    await batch.commit();
+  }
+
+  // Update tenant config (for bank info, etc)
+  Future<void> updateTenantConfig(String tenantId, TenantConfig config) async {
+    await _tenantsRef.doc(tenantId).update({
+      'config': config.toMap(),
+    });
+  }
+
+  // Get single contribution
+  Future<ContributionModel?> getContribution(String tenantId, String contributionId) async {
+    final doc = await _contributionsRef(tenantId).doc(contributionId).get();
+    if (!doc.exists) return null;
+    return ContributionModel.fromFirestore(doc);
   }
 
   // ==================== ARISAN ====================
@@ -341,5 +565,50 @@ class FirestoreService {
       'pendingContributions': contributionsSnapshot.docs.length,
       'totalBalance': totalBalance,
     };
+  }
+
+  // ==================== EMERGENCY ALERTS ====================
+  
+  CollectionReference<Map<String, dynamic>> _alertsRef(String tenantId) => 
+      _tenantsRef.doc(tenantId).collection('emergency_alerts');
+
+  // Send emergency alert
+  Future<EmergencyAlertModel> sendEmergencyAlert(
+    String tenantId,
+    EmergencyAlertModel alert,
+  ) async {
+    final docRef = await _alertsRef(tenantId).add(alert.toMap());
+    return alert.copyWith(id: docRef.id);
+  }
+
+  // Get emergency alerts stream (active first, then by date)
+  Stream<List<EmergencyAlertModel>> getEmergencyAlertsStream(String tenantId) {
+    return _alertsRef(tenantId)
+        .orderBy('createdAt', descending: true)
+        .snapshots()
+        .map((snapshot) => snapshot.docs
+            .map((doc) => EmergencyAlertModel.fromFirestore(doc))
+            .toList());
+  }
+
+  // Get active alerts count
+  Stream<int> getActiveAlertsCount(String tenantId) {
+    return _alertsRef(tenantId)
+        .where('status', isEqualTo: AlertStatus.active.name)
+        .snapshots()
+        .map((snapshot) => snapshot.docs.length);
+  }
+
+  // Resolve emergency alert
+  Future<void> resolveEmergencyAlert(
+    String tenantId,
+    String alertId,
+    String resolvedBy,
+  ) async {
+    await _alertsRef(tenantId).doc(alertId).update({
+      'status': AlertStatus.resolved.name,
+      'resolvedAt': Timestamp.now(),
+      'resolvedBy': resolvedBy,
+    });
   }
 }

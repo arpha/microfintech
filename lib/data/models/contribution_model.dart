@@ -1,7 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:equatable/equatable.dart';
 
-enum ContributionStatus { pending, paid, late, missed }
+enum ContributionStatus { pending, submitted, paid, rejected, late, missed }
 
 class ContributionModel extends Equatable {
   final String id;
@@ -15,6 +15,13 @@ class ContributionModel extends Equatable {
   final DateTime? paidAt;
   final ContributionStatus status;
   final String? notes;
+  
+  // Payment verification fields
+  final int uniqueCode;              // Unique code for tracking (001, 002, etc)
+  final String? paymentProofUrl;     // URL of uploaded payment proof
+  final DateTime? submittedAt;       // When member submitted payment
+  final String? verifiedBy;          // Admin ID who verified
+  final String? rejectReason;        // Reason for rejection
 
   const ContributionModel({
     required this.id,
@@ -28,12 +35,23 @@ class ContributionModel extends Equatable {
     this.paidAt,
     required this.status,
     this.notes,
+    this.uniqueCode = 0,
+    this.paymentProofUrl,
+    this.submittedAt,
+    this.verifiedBy,
+    this.rejectReason,
   });
 
   double get totalAmount => amount + (penaltyAmount ?? 0);
+  
+  // Total with unique code for payment
+  double get paymentAmount => totalAmount + uniqueCode;
 
   bool get isPaid => status == ContributionStatus.paid;
   bool get isOverdue => status == ContributionStatus.late || status == ContributionStatus.missed;
+  bool get isSubmitted => status == ContributionStatus.submitted;
+  bool get isRejected => status == ContributionStatus.rejected;
+  bool get needsPayment => status == ContributionStatus.pending || status == ContributionStatus.rejected;
 
   factory ContributionModel.fromFirestore(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>;
@@ -54,6 +72,13 @@ class ContributionModel extends Equatable {
         orElse: () => ContributionStatus.pending,
       ),
       notes: data['notes'],
+      uniqueCode: data['uniqueCode'] ?? 0,
+      paymentProofUrl: data['paymentProofUrl'],
+      submittedAt: data['submittedAt'] != null
+          ? (data['submittedAt'] as Timestamp).toDate()
+          : null,
+      verifiedBy: data['verifiedBy'],
+      rejectReason: data['rejectReason'],
     );
   }
 
@@ -69,6 +94,11 @@ class ContributionModel extends Equatable {
       'paidAt': paidAt != null ? Timestamp.fromDate(paidAt!) : null,
       'status': status.name,
       'notes': notes,
+      'uniqueCode': uniqueCode,
+      'paymentProofUrl': paymentProofUrl,
+      'submittedAt': submittedAt != null ? Timestamp.fromDate(submittedAt!) : null,
+      'verifiedBy': verifiedBy,
+      'rejectReason': rejectReason,
     };
   }
 
@@ -84,6 +114,11 @@ class ContributionModel extends Equatable {
     DateTime? paidAt,
     ContributionStatus? status,
     String? notes,
+    int? uniqueCode,
+    String? paymentProofUrl,
+    DateTime? submittedAt,
+    String? verifiedBy,
+    String? rejectReason,
   }) {
     return ContributionModel(
       id: id ?? this.id,
@@ -97,6 +132,11 @@ class ContributionModel extends Equatable {
       paidAt: paidAt ?? this.paidAt,
       status: status ?? this.status,
       notes: notes ?? this.notes,
+      uniqueCode: uniqueCode ?? this.uniqueCode,
+      paymentProofUrl: paymentProofUrl ?? this.paymentProofUrl,
+      submittedAt: submittedAt ?? this.submittedAt,
+      verifiedBy: verifiedBy ?? this.verifiedBy,
+      rejectReason: rejectReason ?? this.rejectReason,
     );
   }
 
@@ -113,5 +153,10 @@ class ContributionModel extends Equatable {
         paidAt,
         status,
         notes,
+        uniqueCode,
+        paymentProofUrl,
+        submittedAt,
+        verifiedBy,
+        rejectReason,
       ];
 }

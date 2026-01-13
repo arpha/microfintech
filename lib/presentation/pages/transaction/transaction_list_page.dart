@@ -7,6 +7,11 @@ import 'package:microfintech/data/models/contribution_model.dart';
 import 'package:microfintech/data/models/arisan_model.dart';
 import 'package:microfintech/services/firestore_service.dart';
 import 'package:microfintech/services/pdf_report_service.dart';
+import 'package:microfintech/presentation/pages/transaction/transaction_input_dialog.dart';
+import 'package:microfintech/presentation/pages/transaction/transaction_detail_dialog.dart';
+import 'package:microfintech/presentation/widgets/native_ad_widget.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:microfintech/data/models/user_model.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 class TransactionListPage extends StatefulWidget {
@@ -21,8 +26,14 @@ class _TransactionListPageState extends State<TransactionListPage> {
   final _pdfService = PdfReportService();
   String? _tenantId;
   String? _tenantName;
+  UserModel? _currentUser;
   String _selectedFilter = 'all';
+  
+  // Month/Year filter
+  int _selectedMonth = DateTime.now().month;
+  int _selectedYear = DateTime.now().year;
 
+  // Date formatters
   final currencyFormat = NumberFormat.currency(
     locale: 'id_ID',
     symbol: 'Rp ',
@@ -47,6 +58,9 @@ class _TransactionListPageState extends State<TransactionListPage> {
             _tenantId = tenantId;
             _tenantName = tenant?.name ?? 'Paguyuban';
           });
+          
+          final user = await _firestoreService.getCurrentUser(tenantId, uid);
+          if (mounted) setState(() => _currentUser = user);
         }
       }
     }
@@ -56,31 +70,34 @@ class _TransactionListPageState extends State<TransactionListPage> {
     if (_tenantId == null) return;
     
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Menyiapkan laporan PDF...')),
+      const SnackBar(content: Text('Menyiapkan laporan keuangan...')),
     );
-    print('DEBUG: EXPORTING FINANCIAL REPORT');
     
-    // Fetch all needed data
     final contributions = await _firestoreService
         .getContributionsStream(_tenantId!)
         .first;
-        
-    print('DEBUG: Fetched ${contributions.length} total contributions');
-    print('DEBUG: Unpaid count: ${contributions.where((c) => c.status != ContributionStatus.paid).length}');
-    print('DEBUG: Paid count: ${contributions.where((c) => c.status == ContributionStatus.paid).length}');
-
+    
     final transactions = await _firestoreService
-        .getTransactionsStream(_tenantId!, limit: 1000) // Fetch more for report
+        .getTransactionsStream(_tenantId!, limit: 1000)
         .first;
     
+    // Period for report header (defaults to current month)
     final now = DateTime.now();
+    final periodStart = DateTime(now.year, now.month, 1);
+    final periodEnd = DateTime(now.year, now.month + 1, 0);
+    
     await _pdfService.generateFinancialReport(
       tenantName: _tenantName ?? 'Paguyuban',
       contributions: contributions,
       transactions: transactions,
-      periodStart: DateTime(now.year, now.month, 1),
-      periodEnd: DateTime(now.year, now.month + 1, 0), // Last day of current month
+      periodStart: periodStart,
+      periodEnd: periodEnd,
     );
+  }
+  
+  String _getMonthName(int month) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Ags', 'Sep', 'Okt', 'Nov', 'Des'];
+    return months[month - 1];
   }
 
   @override
@@ -104,6 +121,44 @@ class _TransactionListPageState extends State<TransactionListPage> {
       ),
       body: Column(
         children: [
+          // Month/Year Filter Row
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 8.h),
+            child: Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    value: _selectedMonth,
+                    decoration: InputDecoration(
+                      labelText: 'Bulan',
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8.r)),
+                      contentPadding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 8.h),
+                    ),
+                    items: List.generate(12, (i) => i + 1).map((m) {
+                      return DropdownMenuItem(value: m, child: Text(_getMonthName(m)));
+                    }).toList(),
+                    onChanged: (v) => setState(() => _selectedMonth = v!),
+                  ),
+                ),
+                SizedBox(width: 12.w),
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    value: _selectedYear,
+                    decoration: InputDecoration(
+                      labelText: 'Tahun',
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8.r)),
+                      contentPadding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 8.h),
+                    ),
+                    items: [DateTime.now().year - 1, DateTime.now().year, DateTime.now().year + 1].map((y) {
+                      return DropdownMenuItem(value: y, child: Text('$y'));
+                    }).toList(),
+                    onChanged: (v) => setState(() => _selectedYear = v!),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          
           // Filter Chips
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -143,6 +198,24 @@ class _TransactionListPageState extends State<TransactionListPage> {
           ),
         ],
       ),
+      floatingActionButton: _currentUser?.isAdmin == true
+          ? FloatingActionButton.extended(
+              onPressed: () {
+                if (_tenantId != null && _currentUser != null) {
+                  showDialog(
+                    context: context,
+                    builder: (context) => TransactionInputDialog(
+                      tenantId: _tenantId!,
+                      userId: _currentUser!.id,
+                    ),
+                  );
+                }
+              },
+              icon: const Icon(Icons.add),
+              label: const Text('Catat Transaksi'),
+              backgroundColor: AppTheme.primaryColor,
+            )
+          : null,
     );
   }
 
@@ -189,6 +262,7 @@ class _TransactionListPageState extends State<TransactionListPage> {
                     'type': 'contribution',
                     'amount': c.totalAmount,
                     'date': c.paidAt ?? c.periodDate,
+                    'details': 'Iuran ${DateFormat('MMMM yyyy', 'id_ID').format(c.periodDate)}',
                   });
                 }
 
@@ -213,13 +287,41 @@ class _TransactionListPageState extends State<TransactionListPage> {
                       'amount': tx.amount,
                       'date': tx.createdAt,
                       'description': tx.description,
+                      'proofUrl': tx.proofUrl,
+                    });
+                  } else if (tx.type == TransactionType.deposit) {
+                    combinedList.add({
+                      'name': 'Pemasukan Lainnya',
+                      'type': 'deposit',
+                      'amount': tx.amount,
+                      'date': tx.createdAt,
+                      'description': tx.description,
+                      'proofUrl': tx.proofUrl,
                     });
                   }
                 }
 
                 // Sort by date
                 combinedList.sort((a, b) => (b['date'] as DateTime).compareTo(a['date'] as DateTime));
-
+                
+                // Filter by selected month/year
+                combinedList = combinedList.where((tx) {
+                  final date = tx['date'] as DateTime;
+                  return date.year == _selectedYear && date.month == _selectedMonth;
+                }).toList();
+                
+                // Inject Ads
+                if (combinedList.isNotEmpty) {
+                  final List<Map<String, dynamic>> withAds = [];
+                  for (int i = 0; i < combinedList.length; i++) {
+                    withAds.add(combinedList[i]);
+                    if ((i + 1) % 6 == 0) {
+                      withAds.add({'type': 'ad'});
+                    }
+                  }
+                  combinedList = withAds;
+                }
+                
                 if (combinedList.isEmpty) {
                   return const Center(
                     child: Text('Belum ada transaksi', style: TextStyle(color: Colors.grey)),
@@ -340,6 +442,7 @@ class _TransactionListPageState extends State<TransactionListPage> {
               'amount': tx.amount,
               'date': tx.createdAt,
               'description': tx.description,
+              'proofUrl': tx.proofUrl,
             });
           },
         );
@@ -348,10 +451,18 @@ class _TransactionListPageState extends State<TransactionListPage> {
   }
 
   Widget _buildTransactionTile(Map<String, dynamic> tx) {
+    if (tx['type'] == 'ad') {
+       return const Padding(
+         padding: EdgeInsets.only(bottom: 12.0),
+         child: NativeAdWidget(),
+       );
+    }
+    
     final type = tx['type'] as String;
     final amount = tx['amount'] as double;
     final date = tx['date'] as DateTime;
     final description = tx['description'] as String?;
+    final proofUrl = tx['proofUrl'] as String?;
 
     String typeLabel;
     IconData typeIcon;
@@ -376,6 +487,12 @@ class _TransactionListPageState extends State<TransactionListPage> {
         typeColor = Colors.red;
         isCredit = false;
         break;
+      case 'deposit':
+        typeLabel = 'Pemasukan';
+        typeIcon = Icons.savings;
+        typeColor = AppTheme.successColor;
+        isCredit = true;
+        break;
       default:
         typeLabel = 'Lainnya';
         typeIcon = Icons.receipt;
@@ -396,7 +513,7 @@ class _TransactionListPageState extends State<TransactionListPage> {
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(typeLabel),
+            Text(description ?? tx['details'] as String? ?? typeLabel),
             Text(
               dateFormat.format(date),
               style: TextStyle(fontSize: 11.sp, color: Colors.grey),
@@ -412,9 +529,17 @@ class _TransactionListPageState extends State<TransactionListPage> {
           ),
         ),
         isThreeLine: true,
+        onTap: () {
+          showDialog(
+            context: context,
+            builder: (context) => TransactionDetailDialog(transaction: tx),
+          );
+        },
       ),
     );
   }
+
+  // Method removed as it's replaced by TransactionDetailDialog
 }
 
 class _FilterChip extends StatelessWidget {

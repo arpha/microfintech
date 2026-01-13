@@ -11,6 +11,12 @@ import 'package:microfintech/services/role_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:microfintech/data/models/transaction_model.dart';
 import 'package:intl/intl.dart';
+import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:microfintech/presentation/pages/transaction/transaction_input_dialog.dart';
+import 'package:microfintech/presentation/pages/transaction/transaction_detail_dialog.dart';
+import 'package:microfintech/presentation/widgets/native_ad_widget.dart';
+import 'package:microfintech/services/emergency_alarm_service.dart';
 
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});
@@ -32,36 +38,202 @@ class _DashboardPageState extends State<DashboardPage> {
     decimalDigits: 0,
   );
 
+  bool _showLoadingActions = false;
+  String _debugStatus = 'Memualai...';
+
   @override
   void initState() {
     super.initState();
     _loadTenantInfo();
+    // Stop alarm if it's playing (e.g. app opened from notification)
+    EmergencyAlarmService().stopAlarm();
+    
+    // Safety: Show actions if loading takes too long
+    Future.delayed(const Duration(seconds: 5), () {
+      if (mounted && _tenantId == null) {
+        setState(() => _showLoadingActions = true);
+      }
+    });
   }
 
+  List<Map<String, dynamic>> _userTenants = []; // Store available tenants
+
   Future<void> _loadTenantInfo() async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid != null) {
-      final tenantId = await _firestoreService.getUserTenantId(uid);
-      if (tenantId != null) {
-        final tenant = await _firestoreService.getTenant(tenantId);
-        final user = await _firestoreService.getCurrentUser(tenantId, uid);
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      setState(() => _debugStatus = 'Mendapatkan ID User...');
+      print('DEBUG: Loading tenant info for user: $uid');
+      
+      if (uid != null) {
+        setState(() => _debugStatus = 'Mencari data paguyuban...');
+        
+        // Safety: If loading takes too long (e.g. 5 seconds), force redirect to selection
+        // This handles cases where firestore might hang or return empty silently
+        Future.delayed(const Duration(seconds: 5), () {
+          if (mounted && _tenantId == null) {
+            print('DEBUG: Loading timeout - forcing redirect');
+            context.go('/tenant-selection');
+          }
+        });
+
+        // 1. Get all tenants for this user
+        final tenants = await _firestoreService.getUserTenants(uid);
+        print('DEBUG: Found ${tenants.length} tenants');
+        
         if (mounted) {
-          setState(() {
-            _tenantId = tenantId;
-            _tenantName = tenant?.name ?? 'Paguyuban';
-            _currentUser = user;
-            _roleService = RoleService(user);
-          });
+          setState(() => _debugStatus = 'Ditemukan ${tenants.length} paguyuban. Memuat detail...');
         }
+        
+        if (tenants.isNotEmpty) {
+          String? selectedTenantId;
+          
+          // 2. Check SharedPrefs for previously selected tenant
+          final prefs = await SharedPreferences.getInstance();
+          final storedTenantId = prefs.getString('selected_tenant_id');
+          
+          // Validate if stored ID still exists in user's tenants
+          if (storedTenantId != null && tenants.any((t) => t['tenantId'] == storedTenantId)) {
+            selectedTenantId = storedTenantId;
+          } else {
+            selectedTenantId = tenants.first['tenantId'];
+          }
+
+          setState(() => _debugStatus = 'Menyiapkan tampilan dashboard...');
+          final tenant = await _firestoreService.getTenant(selectedTenantId!);
+          final user = await _firestoreService.getCurrentUser(selectedTenantId, uid);
+          
+          if (mounted) {
+            setState(() {
+              _userTenants = tenants;
+              _tenantId = selectedTenantId;
+              _tenantName = tenant?.name ?? 'Paguyuban';
+              _currentUser = user;
+              _roleService = RoleService(user);
+            });
+          }
+        } else {
+          // No tenants found for this user (e.g. new registration)
+          setState(() => _debugStatus = 'Tidak ada paguyuban. Mengalihkan...');
+          print('DEBUG: No tenants found - redirecting');
+          if (mounted) {
+            context.go('/tenant-selection');
+          }
+        }
+      } else {
+        setState(() => _debugStatus = 'User ID tidak ditemukan (belum login)');
+      }
+    } catch (e) {
+      print('Error loading tenant info: $e');
+      if (mounted) {
+        setState(() {
+          _debugStatus = 'Error: $e';
+          _showLoadingActions = true;
+        });
       }
     }
+  }
+
+  Future<void> _switchTenant(String newTenantId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('selected_tenant_id', newTenantId);
+    
+    // Reload dashboard
+    setState(() {
+       _tenantId = null; // Trigger loading state
+    });
+    _loadTenantInfo();
+  }
+
+  void _showTenantSwitcherDialog() {
+    showDialog(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Pilih Paguyuban'),
+        children: _userTenants.map((tenant) {
+          final isSelected = tenant['tenantId'] == _tenantId;
+          return SimpleDialogOption(
+            onPressed: () {
+              Navigator.pop(context);
+              if (!isSelected) {
+                _switchTenant(tenant['tenantId']);
+              }
+            },
+            child: Row(
+              children: [
+                Icon(
+                  isSelected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                  color: isSelected ? AppTheme.primaryColor : Colors.grey,
+                ),
+                SizedBox(width: 12.w),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      tenant['tenantName'],
+                      style: TextStyle(
+                        fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                        fontSize: 16.sp,
+                      ),
+                    ),
+                    Text(
+                      (tenant['role'] as String).toUpperCase(),
+                      style: TextStyle(fontSize: 12.sp, color: Colors.grey),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        }).toList(),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     if (_tenantId == null) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const CircularProgressIndicator(),
+              SizedBox(height: 16.h),
+              Text(
+                _debugStatus,
+                style: TextStyle(color: Colors.grey, fontSize: 14.sp),
+              ),
+              if (_showLoadingActions) ...[
+                SizedBox(height: 24.h),
+                Text('Memuat data lama...', style: TextStyle(color: Colors.grey, fontSize: 14.sp)),
+                SizedBox(height: 16.h),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                     ElevatedButton(
+                      onPressed: () {
+                         setState(() {
+                           _showLoadingActions = false;
+                           // Trigger forced reload
+                           _loadTenantInfo(); 
+                         });
+                      },
+                      child: const Text('Coba Lagi'),
+                    ),
+                    SizedBox(width: 12.w),
+                    OutlinedButton(
+                      onPressed: () async {
+                        await FirebaseAuth.instance.signOut();
+                        if (mounted) context.go('/login');
+                      },
+                      child: const Text('Keluar (Logout)'),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
       );
     }
 
@@ -69,14 +241,57 @@ class _DashboardPageState extends State<DashboardPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(_tenantName ?? 'Dashboard'),
+        title: GestureDetector(
+          onTap: _userTenants.length > 1 ? _showTenantSwitcherDialog : null,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  _tenantName ?? 'Dashboard',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (_userTenants.length > 1) ...[
+                SizedBox(width: 8.w),
+                Icon(Icons.arrow_drop_down_circle_outlined, size: 20.sp),
+              ],
+            ],
+          ),
+        ),
         actions: [
-          if (isAdmin)
+          if (isAdmin) ...[
+            StreamBuilder<List<ContributionModel>>(
+              stream: _firestoreService.getPendingPaymentsStream(_tenantId!),
+              builder: (context, snapshot) {
+                final count = snapshot.data?.length ?? 0;
+                return Badge(
+                  isLabelVisible: count > 0,
+                  label: Text('$count'),
+                  child: IconButton(
+                    icon: const Icon(Icons.payments),
+                    onPressed: () => context.push('/pending-payments'),
+                    tooltip: 'Verifikasi Pembayaran',
+                  ),
+                );
+              },
+            ),
             IconButton(
               icon: const Icon(Icons.person_add),
               onPressed: () => context.push('/pending-users'),
               tooltip: 'Persetujuan Member',
             ),
+            IconButton(
+              icon: const Icon(Icons.settings),
+              onPressed: () => context.push('/tenant-settings'),
+              tooltip: 'Pengaturan',
+            ),
+          ],
+          IconButton(
+            icon: const Icon(Icons.warning_rounded, color: Colors.red),
+            onPressed: () => context.push('/emergency-alert'),
+            tooltip: 'Tombol Darurat',
+          ),
           IconButton(
             icon: const Icon(Icons.refresh),
             onPressed: () => setState(() {}),
@@ -108,6 +323,10 @@ class _DashboardPageState extends State<DashboardPage> {
               SizedBox(height: 12.h),
               _buildStatsRow(),
               SizedBox(height: 24.h),
+              
+              // Native Ad
+              const NativeAdWidget(),
+              SizedBox(height: 16.h),
 
               // Active Arisan
               Text(
@@ -165,6 +384,8 @@ class _DashboardPageState extends State<DashboardPage> {
                  print('DEBUG: Tx type=${tx.type} amount=${tx.amount}');
                 if (tx.type == TransactionType.expense) {
                   totalBalance -= tx.amount;
+                } else if (tx.type == TransactionType.deposit) {
+                  totalBalance += tx.amount;
                 }
               }
             }
@@ -259,19 +480,36 @@ class _DashboardPageState extends State<DashboardPage> {
               SizedBox(height: 20.h),
               
               // Only show expense button for admin
+              // Only show expense/income buttons for admin
               if (_roleService?.isAdmin ?? false)
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: () => _showAddExpenseDialog(),
-                    icon: const Icon(Icons.outbox, color: AppTheme.primaryColor),
-                    label: const Text('Catat Pengeluaran', 
-                      style: TextStyle(color: AppTheme.primaryColor, fontWeight: FontWeight.bold)),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: AppTheme.primaryColor,
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: () => _showTransactionDialog(TransactionType.expense),
+                        icon: const Icon(Icons.outbox, color: Colors.white, size: 20),
+                        label: Text('Pengeluaran', style: TextStyle(fontSize: 12.sp)),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.red.shade400,
+                          foregroundColor: Colors.white,
+                          padding: EdgeInsets.symmetric(vertical: 12.h),
+                        ),
+                      ),
                     ),
-                  ),
+                    SizedBox(width: 8.w),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: () => _showTransactionDialog(TransactionType.deposit),
+                        icon: const Icon(Icons.savings, color: Colors.white, size: 20),
+                        label: Text('Pemasukan', style: TextStyle(fontSize: 12.sp)),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppTheme.successColor,
+                          foregroundColor: Colors.white,
+                          padding: EdgeInsets.symmetric(vertical: 12.h),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
             ],
           ),
@@ -283,6 +521,9 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Widget _buildStatsRow() {
+    final isAdmin = _roleService?.isAdmin ?? false;
+    final linkedMemberId = _roleService?.linkedMemberId;
+    
     return StreamBuilder<List<MemberModel>>(
       stream: _firestoreService.getMembersStream(_tenantId!),
       builder: (context, memberSnapshot) {
@@ -292,45 +533,95 @@ class _DashboardPageState extends State<DashboardPage> {
             int memberCount = 0;
             int paidCount = 0;
             int pendingCount = 0;
+            double totalOwed = 0;
 
             if (memberSnapshot.hasData) {
               memberCount = memberSnapshot.data!.where((m) => m.isActive).length;
             }
             if (contribSnapshot.hasData) {
-              paidCount = contribSnapshot.data!.where((c) => c.status == ContributionStatus.paid).length;
-              pendingCount = contribSnapshot.data!.where((c) => c.status != ContributionStatus.paid).length;
+              final contributions = contribSnapshot.data!;
+              
+              if (isAdmin) {
+                // Admin sees global stats
+                paidCount = contributions.where((c) => c.status == ContributionStatus.paid).length;
+                pendingCount = contributions.where((c) => c.status != ContributionStatus.paid).length;
+              } else if (linkedMemberId != null) {
+                // Member sees personal stats
+                final myContributions = contributions.where((c) => c.memberId == linkedMemberId).toList();
+                paidCount = myContributions.where((c) => c.status == ContributionStatus.paid).length;
+                pendingCount = myContributions.where((c) => c.status != ContributionStatus.paid).length;
+                totalOwed = myContributions
+                    .where((c) => c.status != ContributionStatus.paid)
+                    .fold(0.0, (sum, c) => sum + c.totalAmount);
+              }
             }
 
-            return Row(
-              children: [
-                Expanded(
-                  child: _StatCard(
-                    icon: Icons.people_rounded,
-                    iconColor: AppTheme.primaryColor,
-                    label: 'Anggota',
-                    value: '$memberCount',
+            if (isAdmin) {
+              // Admin view - show global stats
+              return Row(
+                children: [
+                  Expanded(
+                    child: _StatCard(
+                      icon: Icons.people_rounded,
+                      iconColor: AppTheme.primaryColor,
+                      label: 'Anggota',
+                      value: '$memberCount',
+                    ),
                   ),
-                ),
-                SizedBox(width: 12.w),
-                Expanded(
-                  child: _StatCard(
-                    icon: Icons.check_circle_rounded,
-                    iconColor: AppTheme.successColor,
-                    label: 'Lunas',
-                    value: '$paidCount',
+                  SizedBox(width: 12.w),
+                  Expanded(
+                    child: _StatCard(
+                      icon: Icons.check_circle_rounded,
+                      iconColor: AppTheme.successColor,
+                      label: 'Lunas',
+                      value: '$paidCount',
+                    ),
                   ),
-                ),
-                SizedBox(width: 12.w),
-                Expanded(
-                  child: _StatCard(
-                    icon: Icons.warning_rounded,
-                    iconColor: AppTheme.warningColor,
-                    label: 'Tunggakan',
-                    value: '$pendingCount',
+                  SizedBox(width: 12.w),
+                  Expanded(
+                    child: _StatCard(
+                      icon: Icons.warning_rounded,
+                      iconColor: AppTheme.warningColor,
+                      label: 'Tunggakan',
+                      value: '$pendingCount',
+                    ),
                   ),
-                ),
-              ],
-            );
+                ],
+              );
+            } else {
+              // Member view - show personal stats
+              return Row(
+                children: [
+                  Expanded(
+                    child: _StatCard(
+                      icon: Icons.check_circle_rounded,
+                      iconColor: AppTheme.successColor,
+                      label: 'Lunas',
+                      value: '$paidCount',
+                    ),
+                  ),
+                  SizedBox(width: 12.w),
+                  Expanded(
+                    child: _StatCard(
+                      icon: Icons.warning_rounded,
+                      iconColor: pendingCount > 0 ? AppTheme.warningColor : AppTheme.successColor,
+                      label: 'Belum Bayar',
+                      value: '$pendingCount',
+                    ),
+                  ),
+                  SizedBox(width: 12.w),
+                  Expanded(
+                    child: _StatCard(
+                      icon: Icons.account_balance_wallet,
+                      iconColor: totalOwed > 0 ? Colors.red : AppTheme.successColor,
+                      label: 'Total Utang',
+                      value: currencyFormat.format(totalOwed),
+                      isSmallText: true,
+                    ),
+                  ),
+                ],
+              );
+            }
           },
         );
       },
@@ -470,6 +761,20 @@ class _DashboardPageState extends State<DashboardPage> {
             type: _formatPeriod(c.periodDate),
             amount: currencyFormat.format(c.totalAmount),
             isCredit: true,
+            onTap: () {
+              showDialog(
+                context: context,
+                builder: (context) => TransactionDetailDialog(transaction: {
+                  'type': 'contribution',
+                  'amount': c.totalAmount,
+                  'date': c.paidAt ?? c.periodDate,
+                  'name': c.memberName,
+                  'description': _formatPeriod(c.periodDate),
+                  'proofUrl': c.paymentProofUrl,
+                  'details': 'Status: ${c.status == ContributionStatus.paid ? "Lunas" : "Pending"}',
+                }),
+              );
+            },
           )).toList(),
         );
       },
@@ -481,98 +786,17 @@ class _DashboardPageState extends State<DashboardPage> {
     return 'Iuran ${months[date.month - 1]} ${date.year}';
   }
 
-  void _showAddExpenseDialog() {
-    final amountController = TextEditingController();
-    final descriptionController = TextEditingController();
-    bool isLoading = false;
-
-    showDialog(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          return AlertDialog(
-            title: const Text('Catat Pengeluaran'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: amountController,
-                  decoration: const InputDecoration(
-                    labelText: 'Jumlah',
-                    prefixText: 'Rp ',
-                  ),
-                  keyboardType: TextInputType.number,
-                ),
-                SizedBox(height: 16.h),
-                TextField(
-                  controller: descriptionController,
-                  decoration: const InputDecoration(
-                    labelText: 'Keterangan',
-                    hintText: 'Contoh: Beli alat tulis, konsumsi rapat',
-                  ),
-                  maxLines: 3,
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: isLoading ? null : () => Navigator.pop(context),
-                child: const Text('Batal'),
-              ),
-              ElevatedButton(
-                onPressed: isLoading
-                    ? null
-                    : () async {
-                        if (amountController.text.isEmpty || descriptionController.text.isEmpty) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Semua field harus diisi')),
-                          );
-                          return;
-                        }
-
-                        setDialogState(() => isLoading = true);
-
-                        try {
-                          final amount = double.parse(amountController.text.replaceAll(RegExp(r'[^0-9]'), ''));
-                          
-                          final transaction = TransactionModel(
-                            id: '',
-                            tenantId: _tenantId!,
-                            type: TransactionType.expense,
-                            amount: amount,
-                            description: descriptionController.text,
-                            createdAt: DateTime.now(),
-                            createdBy: _roleService?.currentUser?.id ?? '',
-                          );
-
-                          await _firestoreService.createTransaction(_tenantId!, transaction);
-
-                          if (mounted) {
-                            Navigator.pop(context);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Pengeluaran berhasil dicatat')),
-                            );
-                          }
-                        } catch (e) {
-                          setDialogState(() => isLoading = false);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Error: $e')),
-                          );
-                        }
-                      },
-                child: isLoading
-                    ? SizedBox(
-                        width: 20.w,
-                        height: 20.w,
-                        child: const CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('Simpan'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
+  void _showTransactionDialog(TransactionType type) {
+    if (_tenantId != null && _currentUser != null) {
+      showDialog(
+        context: context,
+        builder: (context) => TransactionInputDialog(
+          tenantId: _tenantId!,
+          userId: _currentUser!.id,
+          initialType: type,
+        ),
+      );
+    }
   }
 
   void _handleLogout() async {
@@ -624,8 +848,9 @@ class _StatCard extends StatelessWidget {
   final Color iconColor;
   final String label;
   final String value;
+  final bool isSmallText;
 
-  const _StatCard({required this.icon, required this.iconColor, required this.label, required this.value});
+  const _StatCard({required this.icon, required this.iconColor, required this.label, required this.value, this.isSmallText = false});
 
   @override
   Widget build(BuildContext context) {
@@ -640,7 +865,7 @@ class _StatCard extends StatelessWidget {
               child: Icon(icon, color: iconColor, size: 20.sp),
             ),
             SizedBox(height: 8.h),
-            Text(value, style: TextStyle(fontSize: 20.sp, fontWeight: FontWeight.bold)),
+            Text(value, style: TextStyle(fontSize: isSmallText ? 12.sp : 20.sp, fontWeight: FontWeight.bold)),
             Text(label, style: TextStyle(fontSize: 12.sp, color: Theme.of(context).textTheme.bodySmall?.color)),
           ],
         ),
@@ -654,14 +879,22 @@ class _TransactionItem extends StatelessWidget {
   final String type;
   final String amount;
   final bool isCredit;
+  final VoidCallback? onTap;
 
-  const _TransactionItem({required this.name, required this.type, required this.amount, required this.isCredit});
+  const _TransactionItem({
+    required this.name, 
+    required this.type, 
+    required this.amount, 
+    required this.isCredit,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Card(
       margin: EdgeInsets.only(bottom: 8.h),
       child: ListTile(
+        onTap: onTap,
         leading: CircleAvatar(
           backgroundColor: isCredit
               ? AppTheme.successColor.withValues(alpha: 0.1)

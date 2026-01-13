@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
+import 'package:go_router/go_router.dart';
 import 'package:microfintech/app/theme.dart';
 import 'package:microfintech/data/models/contribution_model.dart';
 import 'package:microfintech/data/models/user_model.dart';
@@ -26,6 +27,13 @@ class _ContributionListPageState extends State<ContributionListPage>
   RoleService? _roleService;
   late TabController _tabController;
   ContributionStatus? _filterStatus;
+  
+  bool _isSelectionMode = false;
+  final Set<String> _selectedIds = {};
+  
+  // Search functionality
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
 
   @override
   void initState() {
@@ -35,7 +43,7 @@ class _ContributionListPageState extends State<ContributionListPage>
       setState(() {
         switch (_tabController.index) {
           case 0:
-            _filterStatus = null; // All
+            _filterStatus = null;
             break;
           case 1:
             _filterStatus = ContributionStatus.paid;
@@ -44,6 +52,8 @@ class _ContributionListPageState extends State<ContributionListPage>
             _filterStatus = ContributionStatus.pending;
             break;
         }
+        _isSelectionMode = false;
+        _selectedIds.clear();
       });
     });
     _loadTenantId();
@@ -52,6 +62,7 @@ class _ContributionListPageState extends State<ContributionListPage>
   @override
   void dispose() {
     _tabController.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -69,8 +80,23 @@ class _ContributionListPageState extends State<ContributionListPage>
             _currentUser = user;
             _roleService = RoleService(user);
           });
+          
+          if (_roleService?.isAdmin ?? false) {
+            await _autoGenerateCurrentMonth();
+          }
         }
       }
+    }
+  }
+
+  Future<void> _autoGenerateCurrentMonth() async {
+    if (_tenantId == null) return;
+    
+    final now = DateTime.now();
+    try {
+      await _generateContributions(now.month, now.year);
+    } catch (e) {
+      debugPrint('Auto-generate: $e');
     }
   }
 
@@ -102,30 +128,66 @@ class _ContributionListPageState extends State<ContributionListPage>
     return Scaffold(
       appBar: AppBar(
         title: Text(isAdmin ? 'Iuran Kas (Admin)' : 'Tagihan Saya'),
-        bottom: TabBar(
-          controller: _tabController,
-          tabs: const [
-            Tab(text: 'Semua'),
-            Tab(text: 'Lunas'),
-            Tab(text: 'Belum'),
-          ],
+        bottom: PreferredSize(
+          preferredSize: Size.fromHeight(isAdmin ? 100.h : 48.h),
+          child: Column(
+            children: [
+              if (isAdmin)
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 8.h),
+                  child: TextField(
+                    controller: _searchController,
+                    decoration: InputDecoration(
+                      hintText: 'Cari nama anggota...',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _searchQuery.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear),
+                              onPressed: () {
+                                _searchController.clear();
+                                setState(() => _searchQuery = '');
+                              },
+                            )
+                          : null,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8.r),
+                      ),
+                      filled: true,
+                      fillColor: Colors.white,
+                      contentPadding: EdgeInsets.symmetric(vertical: 0, horizontal: 12.w),
+                    ),
+                    onChanged: (value) => setState(() => _searchQuery = value.toLowerCase()),
+                  ),
+                ),
+              TabBar(
+                controller: _tabController,
+                tabs: const [
+                  Tab(text: 'Semua'),
+                  Tab(text: 'Lunas'),
+                  Tab(text: 'Belum'),
+                ],
+              ),
+            ],
+          ),
         ),
-        actions: [
-          if (isAdmin) ...[
-            IconButton(
-              icon: const Icon(Icons.playlist_add),
-              onPressed: () => _showManualEntryDialog(),
-              tooltip: 'Input Manual/Advance',
-            ),
-
-            IconButton(
-              icon: const Icon(Icons.add_chart),
-              onPressed: () => _showGenerateDialog(),
-              tooltip: 'Generate Iuran',
-            ),
-          ],
-        ],
+        actions: isAdmin ? [
+          IconButton(
+            icon: const Icon(Icons.add_box_outlined),
+            tooltip: 'Input Manual/Advance',
+            onPressed: () => _showManualEntryDialog(),
+          ),
+        ] : null,
       ),
+      floatingActionButton: _isSelectionMode && _selectedIds.isNotEmpty
+          ? FloatingActionButton.extended(
+              onPressed: () {
+                final selectedList = _selectedIds.toList();
+                context.push('/submit-payment/bulk/$_tenantId', extra: selectedList);
+              },
+              label: Text('Bayar (${_selectedIds.length})'),
+              icon: const Icon(Icons.payment),
+            )
+          : null,
       body: _tenantId == null
           ? const Center(child: CircularProgressIndicator())
           : StreamBuilder<List<ContributionModel>>(
@@ -144,10 +206,16 @@ class _ContributionListPageState extends State<ContributionListPage>
 
                 var contributions = snapshot.data ?? [];
                 
-                // Filter for member's own contributions if not admin
                 if (!isAdmin && linkedMemberId != null) {
                   contributions = contributions
                       .where((c) => c.memberId == linkedMemberId)
+                      .toList();
+                }
+                
+                // Apply search filter for admin
+                if (isAdmin && _searchQuery.isNotEmpty) {
+                  contributions = contributions
+                      .where((c) => c.memberName.toLowerCase().contains(_searchQuery))
                       .toList();
                 }
 
@@ -160,9 +228,44 @@ class _ContributionListPageState extends State<ContributionListPage>
                   itemCount: contributions.length,
                   itemBuilder: (context, index) {
                     final contrib = contributions[index];
+                    final isSelected = _selectedIds.contains(contrib.id);
+                    
                     return _ContributionCard(
                       contribution: contrib,
+                      isSelectionMode: _isSelectionMode,
+                      isSelected: isSelected,
+                      onLongPress: () {
+                        if (isAdmin || !contrib.needsPayment) return;
+                        setState(() {
+                          _isSelectionMode = true;
+                          _selectedIds.add(contrib.id);
+                        });
+                      },
+                      onTap: () {
+                        if (_isSelectionMode) {
+                          if (isAdmin || !contrib.needsPayment) return;
+                          setState(() {
+                            if (isSelected) {
+                              _selectedIds.remove(contrib.id);
+                              if (_selectedIds.isEmpty) {
+                                _isSelectionMode = false;
+                              }
+                            } else {
+                              _selectedIds.add(contrib.id);
+                            }
+                          });
+                        } 
+                      },
                       onConfirmPayment: isAdmin ? () => _showPaymentDialog(contrib) : null,
+                      onSubmitPayment: !isAdmin && contrib.needsPayment && !_isSelectionMode
+                          ? () => context.push('/submit-payment/${contrib.id}/$_tenantId')
+                          : null,
+                      onDownloadReceipt: contrib.isPaid
+                          ? () => _pdfService.generateReceipt(
+                                tenantName: _tenantName ?? 'Paguyuban',
+                                contribution: contrib,
+                              )
+                          : null,
                     );
                   },
                 );
@@ -290,16 +393,12 @@ class _ContributionListPageState extends State<ContributionListPage>
   }
 
   Future<void> _generateContributions(int month, int year) async {
-    // Get tenant config for amount
     final tenant = await _firestoreService.getTenant(_tenantId!);
     if (tenant == null) throw 'Tenant tidak ditemukan';
 
-    // Get all active members
     final membersStream = _firestoreService.getMembersStream(_tenantId!);
     final members = await membersStream.first;
     
-    // Filter: only members who joined BEFORE this period month
-    // Member baru mulai iuran bulan depan setelah join
     final periodDate = DateTime(year, month, 1);
     final eligibleMembers = members.where((m) => 
       m.isActive && m.joinedAt.isBefore(periodDate)
@@ -307,18 +406,11 @@ class _ContributionListPageState extends State<ContributionListPage>
 
     if (eligibleMembers.isEmpty) throw 'Tidak ada anggota yang eligible untuk periode ini';
 
-    // Generate due date
     final dueDay = tenant.config.contributionDueDay;
     final dueDate = DateTime(year, month, dueDay);
 
-    // Fetch existing contributions for this period to prevent duplicates
     final existingContributionsSnapshot = await _firestoreService.getContributionsStream(
       _tenantId!,
-      // We can't easily filter by date in stream without complex queries or client-side filtering
-      // For simplicity/safety, we'll fetch all and filter client-side or use a specific query if available.
-      // Better approach: Fetch all contributions for this specific month/year if possible, 
-      // OR just fetch all and filter. Since we don't have a specific query for month/year in service yet,
-      // let's fetch all and filter. Note: This might be inefficient for large datasets but safe for now.
     ).first;
 
     final existingMemberIds = existingContributionsSnapshot
@@ -331,10 +423,9 @@ class _ContributionListPageState extends State<ContributionListPage>
 
     int generatedCount = 0;
 
-    // Create contribution for each eligible member
     for (final member in eligibleMembers) {
       if (existingMemberIds.contains(member.id)) {
-        continue; // Skip if already exists
+        continue;
       }
 
       final contribution = ContributionModel(
@@ -349,11 +440,6 @@ class _ContributionListPageState extends State<ContributionListPage>
       );
       await _firestoreService.createContribution(_tenantId!, contribution);
       generatedCount++;
-    }
-
-    if (generatedCount == 0) {
-      // Optional: throw info message instead of silent success?
-      // throw 'Semua anggota aktif sudah memiliki tagihan untuk periode ini.';
     }
   }
 
@@ -465,7 +551,6 @@ class _ContributionListPageState extends State<ContributionListPage>
     );
   }
 
-
   void _showManualEntryDialog() {
     final now = DateTime.now();
     MemberModel? selectedMember;
@@ -474,23 +559,12 @@ class _ContributionListPageState extends State<ContributionListPage>
     int duration = 1;
     bool isPaid = false;
     bool isLoading = false;
-    double estimatedTotal = 0;
 
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) {
-          
-          void calculateTotal() {
-            if (selectedMember != null) {
-              // Base amount from member custom or tenant default
-              // We need tenant config, but it's async. 
-              // Simplification: We'll fetch tenant data when generating or opening dialog.
-              // For now display "Calculated at generation" or try to fetch it.
-            }
-          }
-
           return AlertDialog(
             title: const Text('Input Manual/Advance'),
             content: SingleChildScrollView(
@@ -502,7 +576,6 @@ class _ContributionListPageState extends State<ContributionListPage>
                     style: TextStyle(fontSize: 13.sp, color: Colors.grey),
                   ),
                   SizedBox(height: 16.h),
-                  // Member Selection
                   StreamBuilder<List<MemberModel>>(
                     stream: _firestoreService.getMembersStream(_tenantId!),
                     builder: (context, snapshot) {
@@ -633,7 +706,6 @@ class _ContributionListPageState extends State<ContributionListPage>
     final tenant = await _firestoreService.getTenant(_tenantId!);
     if (tenant == null) throw 'Tenant tidak ditemukan';
 
-    // Get existing contributions for this member to avoid duplicates
     final existingSnapshot = await _firestoreService
         .getContributionsStream(_tenantId!, memberId: member.id)
         .first;
@@ -642,12 +714,9 @@ class _ContributionListPageState extends State<ContributionListPage>
     int skippedCount = 0;
 
     for (int i = 0; i < duration; i++) {
-      // Calculate date logic
-      // Add i months to start date
       int currentMonth = startMonth + i;
       int currentYear = startYear;
       
-      // Handle year rollover
       while (currentMonth > 12) {
         currentMonth -= 12;
         currentYear++;
@@ -655,7 +724,6 @@ class _ContributionListPageState extends State<ContributionListPage>
 
       final periodDate = DateTime(currentYear, currentMonth, 1);
       
-      // Check duplicate
       final isDuplicate = existingSnapshot.any((c) => 
         c.periodDate.year == periodDate.year && 
         c.periodDate.month == periodDate.month
@@ -695,10 +763,22 @@ class _ContributionListPageState extends State<ContributionListPage>
 class _ContributionCard extends StatelessWidget {
   final ContributionModel contribution;
   final VoidCallback? onConfirmPayment;
+  final VoidCallback? onSubmitPayment;
+  final bool isSelectionMode;
+  final bool isSelected;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onTap;
+  final VoidCallback? onDownloadReceipt;
 
   const _ContributionCard({
     required this.contribution,
     this.onConfirmPayment,
+    this.onSubmitPayment,
+    this.isSelectionMode = false,
+    this.isSelected = false,
+    this.onLongPress,
+    this.onTap,
+    this.onDownloadReceipt,
   });
 
   @override
@@ -708,102 +788,141 @@ class _ContributionCard extends StatelessWidget {
 
     return Card(
       margin: EdgeInsets.only(bottom: 10.h),
-      child: Padding(
-        padding: EdgeInsets.all(16.w),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                CircleAvatar(
-                  radius: 20.r,
-                  backgroundColor: AppTheme.primaryColor.withValues(alpha: 0.1),
-                  child: Text(
-                    contribution.memberName.isNotEmpty
-                        ? contribution.memberName[0].toUpperCase()
-                        : '?',
-                    style: TextStyle(
-                      color: AppTheme.primaryColor,
-                      fontWeight: FontWeight.bold,
+      shape: isSelected 
+          ? RoundedRectangleBorder(
+              side: BorderSide(color: AppTheme.primaryColor, width: 2),
+              borderRadius: BorderRadius.circular(12.r),
+            )
+          : null,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onLongPress: onLongPress,
+        onTap: onTap,
+        child: Padding(
+          padding: EdgeInsets.all(16.w),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  if (isSelectionMode)
+                    Padding(
+                      padding: EdgeInsets.only(right: 12.w),
+                      child: Icon(
+                        isSelected ? Icons.check_box : Icons.check_box_outline_blank,
+                        color: isSelected ? AppTheme.primaryColor : Colors.grey,
+                      ),
+                    ),
+                  CircleAvatar(
+                    radius: 20.r,
+                    backgroundColor: AppTheme.primaryColor.withValues(alpha: 0.1),
+                    child: Text(
+                      contribution.memberName.isNotEmpty
+                          ? contribution.memberName[0].toUpperCase()
+                          : '?',
+                      style: TextStyle(
+                        color: AppTheme.primaryColor,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
-                ),
-                SizedBox(width: 12.w),
-                Expanded(
-                  child: Column(
+                  SizedBox(width: 12.w),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          contribution.memberName,
+                          style: TextStyle(
+                            fontSize: 15.sp,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          _formatPeriod(contribution.periodDate),
+                          style: TextStyle(
+                            fontSize: 12.sp,
+                            color: Colors.grey,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 4.h),
+                    decoration: BoxDecoration(
+                      color: statusColor.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(12.r),
+                    ),
+                    child: Text(
+                      statusText,
+                      style: TextStyle(
+                        fontSize: 12.sp,
+                        fontWeight: FontWeight.w500,
+                        color: statusColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(height: 12.h),
+              Divider(height: 1),
+              SizedBox(height: 12.h),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        contribution.memberName,
+                        'Rp ${_formatNumber(contribution.totalAmount)}',
                         style: TextStyle(
-                          fontSize: 15.sp,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 18.sp,
+                          fontWeight: FontWeight.bold,
+                          color: AppTheme.primaryColor,
                         ),
                       ),
-                      Text(
-                        _formatPeriod(contribution.periodDate),
-                        style: TextStyle(
-                          fontSize: 12.sp,
-                          color: Colors.grey,
+                      if (contribution.paidAt != null)
+                        Text(
+                          'Dibayar: ${_formatDate(contribution.paidAt!)}',
+                          style: TextStyle(fontSize: 11.sp, color: Colors.grey),
                         ),
-                      ),
                     ],
                   ),
-                ),
-                Container(
-                  padding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 4.h),
-                  decoration: BoxDecoration(
-                    color: statusColor.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(12.r),
-                  ),
-                  child: Text(
-                    statusText,
-                    style: TextStyle(
-                      fontSize: 12.sp,
-                      fontWeight: FontWeight.w500,
-                      color: statusColor,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            SizedBox(height: 12.h),
-            Divider(height: 1),
-            SizedBox(height: 12.h),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Rp ${_formatNumber(contribution.totalAmount)}',
-                      style: TextStyle(
-                        fontSize: 18.sp,
-                        fontWeight: FontWeight.bold,
-                        color: AppTheme.primaryColor,
+                  if (!contribution.isPaid && onConfirmPayment != null)
+                    ElevatedButton.icon(
+                      onPressed: onConfirmPayment,
+                      icon: const Icon(Icons.check, size: 18),
+                      label: const Text('Konfirmasi'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.successColor,
+                        padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 8.h),
                       ),
                     ),
-                    if (contribution.paidAt != null)
-                      Text(
-                        'Dibayar: ${_formatDate(contribution.paidAt!)}',
-                        style: TextStyle(fontSize: 11.sp, color: Colors.grey),
+                  if (contribution.needsPayment && onSubmitPayment != null)
+                    ElevatedButton.icon(
+                      onPressed: onSubmitPayment,
+                      icon: const Icon(Icons.upload, size: 18),
+                      label: const Text('Bayar'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.primaryColor,
+                        padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 8.h),
                       ),
-                  ],
-                ),
-                if (!contribution.isPaid && onConfirmPayment != null)
-                  ElevatedButton.icon(
-                    onPressed: onConfirmPayment,
-                    icon: const Icon(Icons.check, size: 18),
-                    label: const Text('Bayar'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.successColor,
-                      padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 8.h),
                     ),
-                  ),
-              ],
-            ),
-          ],
+                  if (contribution.isPaid && onDownloadReceipt != null)
+                    OutlinedButton.icon(
+                      onPressed: onDownloadReceipt,
+                      icon: const Icon(Icons.receipt_long, size: 18),
+                      label: const Text('Kwitansi'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.primaryColor,
+                        padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 8.h),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -815,6 +934,10 @@ class _ContributionCard extends StatelessWidget {
         return AppTheme.successColor;
       case ContributionStatus.pending:
         return Colors.orange;
+      case ContributionStatus.submitted:
+        return Colors.blue;
+      case ContributionStatus.rejected:
+        return Colors.red;
       case ContributionStatus.late:
         return Colors.red;
       case ContributionStatus.missed:
@@ -828,6 +951,10 @@ class _ContributionCard extends StatelessWidget {
         return 'Lunas';
       case ContributionStatus.pending:
         return 'Belum Bayar';
+      case ContributionStatus.submitted:
+        return 'Menunggu Verifikasi';
+      case ContributionStatus.rejected:
+        return 'Ditolak';
       case ContributionStatus.late:
         return 'Terlambat';
       case ContributionStatus.missed:

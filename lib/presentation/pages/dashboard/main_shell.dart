@@ -4,6 +4,7 @@ import 'package:microfintech/data/models/user_model.dart';
 import 'package:microfintech/services/firestore_service.dart';
 import 'package:microfintech/services/role_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 
 class MainShell extends StatefulWidget {
   final Widget child;
@@ -39,8 +40,35 @@ class _MainShellState extends State<MainShell> {
             _roleService = RoleService(user);
             _isLoading = false;
           });
+          
+          // Init FCM after user is loaded
+          _initFCM(tenantId, uid);
         }
       }
+    }
+  }
+
+  Future<void> _initFCM(String tenantId, String uid) async {
+    final messaging = FirebaseMessaging.instance;
+    
+    // Request permission
+    final settings = await messaging.requestPermission(
+      alert: true,
+      badge: true,
+      sound: true,
+    );
+    
+    if (settings.authorizationStatus == AuthorizationStatus.authorized) {
+      // Get token
+      final token = await messaging.getToken();
+      if (token != null) {
+        await _firestoreService.saveDeviceToken(tenantId, uid, token);
+      }
+      
+      // Listen for token refreshes
+      messaging.onTokenRefresh.listen((newToken) {
+        _firestoreService.saveDeviceToken(tenantId, uid, newToken);
+      });
     }
   }
 

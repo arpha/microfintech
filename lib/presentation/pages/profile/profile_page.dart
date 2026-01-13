@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:microfintech/app/theme.dart';
@@ -6,6 +7,8 @@ import 'package:microfintech/services/auth_service.dart';
 import 'package:microfintech/services/firestore_service.dart';
 import 'package:microfintech/services/role_service.dart';
 import 'package:microfintech/data/models/user_model.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:go_router/go_router.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -27,12 +30,27 @@ class _ProfilePageState extends State<ProfilePage> {
     _loadUserProfile();
   }
 
+  List<Map<String, dynamic>> _userTenants = [];
+
   Future<void> _loadUserProfile() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
-      final tenantId = await _firestoreService.getUserTenantId(user.uid);
-      if (tenantId != null) {
-        final userData = await _firestoreService.getCurrentUser(tenantId, user.uid);
+      // 1. Get tenants info for switcher
+      _userTenants = await _firestoreService.getUserTenants(user.uid);
+
+      // 2. Get current tenant from prefs or default
+      String? currentTenantId;
+      if (_userTenants.isNotEmpty) {
+         final prefs = await SharedPreferences.getInstance();
+         currentTenantId = prefs.getString('selected_tenant_id');
+         
+         if (currentTenantId == null || !_userTenants.any((t) => t['tenantId'] == currentTenantId)) {
+           currentTenantId = _userTenants.first['tenantId'];
+         }
+      }
+
+      if (currentTenantId != null) {
+        final userData = await _firestoreService.getCurrentUser(currentTenantId, user.uid);
         if (mounted) {
           setState(() {
             _user = user;
@@ -44,6 +62,42 @@ class _ProfilePageState extends State<ProfilePage> {
          if (mounted) setState(() => _isLoading = false);
       }
     }
+  }
+
+  void _showTenantSwitcher() {
+    showDialog(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Pilih Paguyuban'),
+        children: _userTenants.map((tenant) {
+          final isSelected = tenant['tenantId'] == _userModel?.tenantId;
+          return SimpleDialogOption(
+            onPressed: () async {
+              Navigator.pop(context);
+               if (!isSelected) {
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setString('selected_tenant_id', tenant['tenantId']);
+                
+                if (mounted) {
+                   // Force reload entire app navigation
+                   context.go('/dashboard'); 
+                }
+              }
+            },
+            child: Row(
+              children: [
+                Icon(
+                  isSelected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                  color: isSelected ? AppTheme.primaryColor : Colors.grey,
+                ),
+                SizedBox(width: 12.w),
+                Text(tenant['tenantName']),
+              ],
+            ),
+          );
+        }).toList(),
+      ),
+    );
   }
 
   Future<void> _handleLogout() async {
@@ -145,6 +199,15 @@ class _ProfilePageState extends State<ProfilePage> {
                     trailing: const Icon(Icons.arrow_forward_ios, size: 16),
                     onTap: () => _showChangePasswordDialog(),
                   ),
+                  if (_userTenants.length > 1) ...[
+                    const Divider(),
+                    ListTile(
+                      leading: const Icon(Icons.swap_horiz),
+                      title: const Text('Ganti Paguyuban'),
+                      trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                      onTap: () => _showTenantSwitcher(),
+                    ),
+                  ],
                   const Divider(),
                   ListTile(
                     leading: const Icon(Icons.info_outline),

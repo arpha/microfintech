@@ -20,6 +20,7 @@ class TransactionModel extends Equatable {
   final double amount;
   final String description;
   final String? referenceId; // ID of related contribution/arisan
+  final String? proofUrl; // Image proof URL
   final DateTime createdAt;
   final String createdBy;
 
@@ -32,6 +33,7 @@ class TransactionModel extends Equatable {
     required this.amount,
     required this.description,
     this.referenceId,
+    this.proofUrl,
     required this.createdAt,
     required this.createdBy,
   });
@@ -61,6 +63,7 @@ class TransactionModel extends Equatable {
       amount: (data['amount'] ?? 0).toDouble(),
       description: data['description'] ?? '',
       referenceId: data['referenceId'],
+      proofUrl: data['proofUrl'],
       createdAt: (data['createdAt'] as Timestamp).toDate(),
       createdBy: data['createdBy'] ?? '',
     );
@@ -75,6 +78,7 @@ class TransactionModel extends Equatable {
       'amount': amount,
       'description': description,
       'referenceId': referenceId,
+      'proofUrl': proofUrl,
       'createdAt': Timestamp.fromDate(createdAt),
       'createdBy': createdBy,
     };
@@ -91,7 +95,7 @@ class TransactionModel extends Equatable {
       case TransactionType.withdrawal:
         return 'Penarikan';
       case TransactionType.deposit:
-        return 'Setoran';
+        return 'Setoran/Sumbangan';
       case TransactionType.penalty:
         return 'Denda';
       case TransactionType.expense:
@@ -109,6 +113,7 @@ class TransactionModel extends Equatable {
         amount,
         description,
         referenceId,
+        proofUrl,
         createdAt,
         createdBy,
       ];

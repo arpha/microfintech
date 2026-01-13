@@ -48,15 +48,29 @@ class TenantConfig extends Equatable {
   final double contributionAmount;
   final String contributionFrequency; // 'weekly', 'monthly'
   final int contributionDueDay; // 1-31 for monthly, 1-7 for weekly
+  final int? contributionDueMonth; // 1-12 for yearly
   final double? latePenaltyAmount;
   final bool hasArisan;
+  
+  // Bank account info for payment
+  final String? bankName;
+  final String? bankAccountNo;
+  final String? bankAccountName;
+  
+  // Unique code counter for contributions
+  final int uniqueCodeCounter;
 
   const TenantConfig({
     required this.contributionAmount,
     required this.contributionFrequency,
     required this.contributionDueDay,
+    this.contributionDueMonth,
     this.latePenaltyAmount,
     this.hasArisan = true,
+    this.bankName,
+    this.bankAccountNo,
+    this.bankAccountName,
+    this.uniqueCodeCounter = 0,
   });
 
   factory TenantConfig.fromMap(Map<String, dynamic> map) {
@@ -64,8 +78,13 @@ class TenantConfig extends Equatable {
       contributionAmount: (map['contributionAmount'] ?? 0).toDouble(),
       contributionFrequency: map['contributionFrequency'] ?? 'monthly',
       contributionDueDay: map['contributionDueDay'] ?? 1,
+      contributionDueMonth: map['contributionDueMonth'],
       latePenaltyAmount: map['latePenaltyAmount']?.toDouble(),
       hasArisan: map['hasArisan'] ?? true,
+      bankName: map['bankName'],
+      bankAccountNo: map['bankAccountNo'],
+      bankAccountName: map['bankAccountName'],
+      uniqueCodeCounter: map['uniqueCodeCounter'] ?? 0,
     );
   }
 
@@ -74,9 +93,40 @@ class TenantConfig extends Equatable {
       'contributionAmount': contributionAmount,
       'contributionFrequency': contributionFrequency,
       'contributionDueDay': contributionDueDay,
+      'contributionDueMonth': contributionDueMonth,
       'latePenaltyAmount': latePenaltyAmount,
       'hasArisan': hasArisan,
+      'bankName': bankName,
+      'bankAccountNo': bankAccountNo,
+      'bankAccountName': bankAccountName,
+      'uniqueCodeCounter': uniqueCodeCounter,
     };
+  }
+  
+  TenantConfig copyWith({
+    double? contributionAmount,
+    String? contributionFrequency,
+    int? contributionDueDay,
+    int? contributionDueMonth,
+    double? latePenaltyAmount,
+    bool? hasArisan,
+    String? bankName,
+    String? bankAccountNo,
+    String? bankAccountName,
+    int? uniqueCodeCounter,
+  }) {
+    return TenantConfig(
+      contributionAmount: contributionAmount ?? this.contributionAmount,
+      contributionFrequency: contributionFrequency ?? this.contributionFrequency,
+      contributionDueDay: contributionDueDay ?? this.contributionDueDay,
+      contributionDueMonth: contributionDueMonth ?? this.contributionDueMonth,
+      latePenaltyAmount: latePenaltyAmount ?? this.latePenaltyAmount,
+      hasArisan: hasArisan ?? this.hasArisan,
+      bankName: bankName ?? this.bankName,
+      bankAccountNo: bankAccountNo ?? this.bankAccountNo,
+      bankAccountName: bankAccountName ?? this.bankAccountName,
+      uniqueCodeCounter: uniqueCodeCounter ?? this.uniqueCodeCounter,
+    );
   }
 
   @override
@@ -84,7 +134,12 @@ class TenantConfig extends Equatable {
         contributionAmount,
         contributionFrequency,
         contributionDueDay,
+        contributionDueMonth,
         latePenaltyAmount,
         hasArisan,
+        bankName,
+        bankAccountNo,
+        bankAccountName,
+        uniqueCodeCounter,
       ];
 }

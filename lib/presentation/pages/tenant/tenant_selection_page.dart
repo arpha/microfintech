@@ -3,8 +3,10 @@ import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:go_router/go_router.dart';
 import 'package:microfintech/app/theme.dart';
 import 'package:microfintech/data/models/tenant_model.dart';
+import 'package:microfintech/data/models/user_model.dart';
 import 'package:microfintech/services/firestore_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class TenantSelectionPage extends StatefulWidget {
   const TenantSelectionPage({super.key});
@@ -15,6 +17,30 @@ class TenantSelectionPage extends StatefulWidget {
 
 class _TenantSelectionPageState extends State<TenantSelectionPage> {
   final _firestoreService = FirestoreService();
+  
+  @override
+  void initState() {
+    super.initState();
+    _checkAutoRedirect();
+  }
+
+  Future<void> _checkAutoRedirect() async {
+    // Check if user has a previously selected tenant
+    // If so, go straight to dashboard
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final lastTenantId = prefs.getString('selected_tenant_id');
+      
+      if (lastTenantId != null && mounted) {
+        // Optional: Verify if user involves in this tenant?
+        // For speed, we just trust prefs and let Dashboard handle validation/fallback
+        // (Dashboard already has logic to fallback if tenant invalid)
+        context.go('/dashboard'); 
+      }
+    } catch (e) {
+      print('Auto-redirect error: $e');
+    }
+  }
   
   @override
   Widget build(BuildContext context) {
@@ -96,6 +122,12 @@ class _TenantSelectionPageState extends State<TenantSelectionPage> {
     final formKey = GlobalKey<FormState>();
     bool isLoading = false;
     String frequency = 'monthly';
+    int? selectedMonth; // For yearly
+
+    final monthNames = [
+      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+    ];
 
     showDialog(
       context: context,
@@ -133,14 +165,40 @@ class _TenantSelectionPageState extends State<TenantSelectionPage> {
                     value: frequency,
                     decoration: const InputDecoration(
                       labelText: 'Frekuensi Iuran',
-                      prefixIcon: Icon(Icons.calendar_month),
+                      prefixIcon: Icon(Icons.calendar_today),
                     ),
                     items: const [
                       DropdownMenuItem(value: 'weekly', child: Text('Mingguan')),
                       DropdownMenuItem(value: 'monthly', child: Text('Bulanan')),
+                      DropdownMenuItem(value: 'yearly', child: Text('Tahunan')),
                     ],
-                    onChanged: (v) => setDialogState(() => frequency = v!),
+                    onChanged: (v) => setDialogState(() {
+                      frequency = v!;
+                      // Reset month if not yearly, or init if yearly
+                      if (frequency == 'yearly') {
+                        selectedMonth = 1; // Default Jan
+                      } else {
+                        selectedMonth = null;
+                      }
+                    }),
                   ),
+                  if (frequency == 'yearly') ...[
+                    SizedBox(height: 16.h),
+                    DropdownButtonFormField<int>(
+                      value: selectedMonth,
+                      decoration: const InputDecoration(
+                        labelText: 'Bulan Jatuh Tempo',
+                        prefixIcon: Icon(Icons.date_range),
+                      ),
+                      items: List.generate(12, (index) {
+                        return DropdownMenuItem(
+                          value: index + 1,
+                          child: Text(monthNames[index]),
+                        );
+                      }),
+                      onChanged: (v) => setDialogState(() => selectedMonth = v),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -159,6 +217,16 @@ class _TenantSelectionPageState extends State<TenantSelectionPage> {
                         
                         try {
                           final user = FirebaseAuth.instance.currentUser!;
+                          
+                          int dueDay;
+                          if (frequency == 'monthly') {
+                            dueDay = 10;
+                          } else if (frequency == 'weekly') {
+                            dueDay = 1; // Monday
+                          } else {
+                            dueDay = 1; // Yearly default date 1st
+                          }
+
                           final tenant = TenantModel(
                             id: '',
                             name: nameController.text.trim(),
@@ -167,7 +235,8 @@ class _TenantSelectionPageState extends State<TenantSelectionPage> {
                             config: TenantConfig(
                               contributionAmount: double.parse(amountController.text),
                               contributionFrequency: frequency,
-                              contributionDueDay: frequency == 'monthly' ? 10 : 1,
+                              contributionDueDay: dueDay,
+                              contributionDueMonth: selectedMonth,
                               hasArisan: true,
                             ),
                           );
@@ -301,13 +370,13 @@ class _TenantSelectionPageState extends State<TenantSelectionPage> {
                               );
                               context.go('/dashboard');
                             }
-                          } else {
+                    } else {
                             // No match - create pending user
                             await _firestoreService.createUserFromAuthPending(tenantId, user, phone);
                             
                             if (mounted) {
                               Navigator.pop(context);
-                              _showPendingDialog(context);
+                              _showPendingDialog(context, tenantId, user.uid);
                             }
                           }
                         } catch (e) {
@@ -332,41 +401,79 @@ class _TenantSelectionPageState extends State<TenantSelectionPage> {
     );
   }
 
-  void _showPendingDialog(BuildContext context) {
+  void _showPendingDialog(BuildContext context, String tenantId, String userId) {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        icon: Icon(Icons.hourglass_top, size: 48.sp, color: Colors.orange),
-        title: const Text('Menunggu Persetujuan'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'Nomor telepon Anda tidak ditemukan dalam daftar anggota.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14.sp),
-            ),
-            SizedBox(height: 12.h),
-            Text(
-              'Pendaftaran Anda akan ditinjau oleh admin. Silakan tunggu persetujuan.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13.sp, color: Colors.grey),
-            ),
-          ],
-        ),
-        actions: [
-          ElevatedButton(
-            onPressed: () async {
-              await FirebaseAuth.instance.signOut();
-              if (mounted) {
-                Navigator.pop(context);
-                context.go('/login');
+      builder: (context) => StreamBuilder<UserModel?>(
+        stream: _firestoreService.getUserStream(tenantId, userId),
+        builder: (context, snapshot) {
+          // Auto-redirect if active
+          if (snapshot.hasData && snapshot.data?.status == UserStatus.active) {
+            // Use post frame callback to avoid setState during build
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (context.mounted) {
+                Navigator.pop(context); // Close dialog
+                context.go('/dashboard');
               }
-            },
-            child: const Text('OK, Logout'),
-          ),
-        ],
+            });
+          }
+           // Auto-logout if rejected
+          if (snapshot.hasData && snapshot.data?.status == UserStatus.rejected) {
+             WidgetsBinding.instance.addPostFrameCallback((_) async {
+               if (context.mounted) {
+                 await FirebaseAuth.instance.signOut();
+                 Navigator.pop(context);
+                 context.go('/login');
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Pendaftaran Anda ditolak.')),
+                  );
+               }
+             });
+          }
+
+          return AlertDialog(
+            icon: Icon(Icons.hourglass_top, size: 48.sp, color: Colors.orange),
+            title: const Text('Menunggu Persetujuan'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Nomor telepon Anda tidak ditemukan dalam daftar anggota.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 14.sp),
+                ),
+                SizedBox(height: 12.h),
+                Text(
+                  'Pendaftaran Anda akan ditinjau oleh admin. Silakan tunggu persetujuan.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13.sp, color: Colors.grey),
+                ),
+                if (snapshot.connectionState == ConnectionState.waiting)
+                  Padding(
+                    padding: EdgeInsets.only(top: 16.h),
+                    child: const SizedBox(
+                      width: 20, 
+                      height: 20, 
+                      child: CircularProgressIndicator(strokeWidth: 2)
+                    ),
+                  ),
+              ],
+            ),
+            actions: [
+              ElevatedButton(
+                onPressed: () async {
+                  await FirebaseAuth.instance.signOut();
+                  if (mounted) {
+                    Navigator.pop(context);
+                    context.go('/login');
+                  }
+                },
+                child: const Text('Batal & Logout'),
+              ),
+            ],
+          );
+        }
       ),
     );
   }
