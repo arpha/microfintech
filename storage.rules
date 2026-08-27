@@ -1,0 +1,94 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // --- HELPER FUNCTIONS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // HANYA untuk aksi kritikal (Delete oleh Admin)
+    function isAdmin(tenantId) {
+      return firestore.get(/databases/(default)/documents/tenants/$(tenantId)/users/$(request.auth.uid)).data.role in ['admin', 'ketua', 'bendahara', 'superadmin'];
+    }
+
+    // --- RULES BARU (Flat & Hemat Biaya) ---
+
+    // 1. PUBLIC — Marketplace, Feeds, Broadcasts
+    // Read: cukup cek login (TANPA Firestore call = GRATIS)
+    // Delete: cek metadata uploaderId ATAU isAdmin (Firestore call hanya saat delete)
+    match /tenants/{tenantId}/public/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn()
+                    && request.resource.size < 10 * 1024 * 1024;
+      allow delete: if request.auth.uid == resource.metadata.uploaderId
+                    || isAdmin(tenantId);
+    }
+
+    // 2. PRIVATE — Bukti Iuran, Bukti Transaksi (sensitif)
+    // Read: hanya pengunggah atau admin
+    // Create: cukup login + batas ukuran
+    // Delete: hanya admin
+    match /tenants/{tenantId}/private/{allPaths=**} {
+      allow read: if isSignedIn()
+                  && (request.auth.uid == resource.metadata.uploaderId
+                      || isAdmin(tenantId));
+      allow create: if isSignedIn()
+                    && request.resource.size < 5 * 1024 * 1024;
+      allow delete: if isAdmin(tenantId);
+    }
+
+    // 3. GLOBAL PROFILES (tanpa Firestore call)
+    match /profiles/{userId} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // --- LEGACY PATHS (read-only, untuk file lama) ---
+
+    match /proofs/{tenantId}/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /payment_proofs/{tenantId}/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /attachment_broadcast/{tenantId}/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /tenants/{tenantId}/marketplace/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /tenants/{tenantId}/feeds/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /tenants/{tenantId}/contributions/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /tenants/{tenantId}/users/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /tenants/{tenantId}/members/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /profile_photos/{userId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+  }
+}

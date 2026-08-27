@@ -1,7 +1,7 @@
 name: microfintech
 description: "Aplikasi Paguyuban Iuran Kas - Multi-tenant"
 publish_to: 'none'
-version: 1.0.0+1
+version: 2.0.4+28
 
 environment:
   sdk: ^3.10.4
@@ -34,6 +34,8 @@ dependencies:
   cached_network_image: ^3.4.1
   shimmer: ^3.0.0
   google_fonts: ^6.2.1
+  fl_chart: ^0.68.0
+  percent_indicator: ^4.2.3
 
   # PDF & Printing
   pdf: ^3.11.2
@@ -41,34 +43,63 @@ dependencies:
 
   # Utilities
   intl: any
+  timeago: ^3.6.1
   uuid: ^4.5.1
+  package_info_plus: ^8.1.2
 
   # Local Storage
   shared_preferences: ^2.3.5
   
   # Image Picker
   image_picker: ^1.0.7
+  flutter_image_compress: ^2.3.0
+  image_cropper: ^8.0.2
   
-  # Location
+  # Location & Maps
   geolocator: ^13.0.2
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
+  in_app_purchase: ^3.3.0
   url_launcher: ^6.3.1
+  android_intent_plus: ^5.0.2
+  open_filex: ^4.5.0
+  http: ^1.2.0
+  webview_flutter: ^4.10.0
   
   # Audio
   audioplayers: ^6.1.0
   
   # Notifications
   flutter_local_notifications: ^18.0.1
-  google_mobile_ads: ^7.0.0
+  file_picker: ^10.3.8
+  excel: ^4.0.6
+  share_plus: ^12.0.1
+  path_provider: ^2.1.5
+  qr_flutter: ^4.1.0
+  mobile_scanner: ^7.1.4
+  cloud_functions: ^5.6.2
+  camera: ^0.11.4
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
 
   flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.13.1
 
 flutter:
   uses-material-design: true
 
   assets:
     - assets/images/
+    - assets/images/quests/
+    - assets/images/fintech_logo.jpeg
+    - assets/images/launcher.png
     - assets/icons/
+    - assets/audio/
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/images/fintech_logo.jpeg"
+  min_sdk_android: 21

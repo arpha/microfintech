@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:equatable/equatable.dart';
+import 'transaction_model.dart';
 
 enum ContributionStatus { pending, submitted, paid, rejected, late, missed }
 
@@ -15,6 +16,7 @@ class ContributionModel extends Equatable {
   final DateTime? paidAt;
   final ContributionStatus status;
   final String? notes;
+  final PaymentMethod paymentMethod;
   
   // Payment verification fields
   final int uniqueCode;              // Unique code for tracking (001, 002, etc)
@@ -35,6 +37,7 @@ class ContributionModel extends Equatable {
     this.paidAt,
     required this.status,
     this.notes,
+    this.paymentMethod = PaymentMethod.manual,
     this.uniqueCode = 0,
     this.paymentProofUrl,
     this.submittedAt,
@@ -44,8 +47,8 @@ class ContributionModel extends Equatable {
 
   double get totalAmount => amount + (penaltyAmount ?? 0);
   
-  // Total with unique code for payment
-  double get paymentAmount => totalAmount + uniqueCode;
+  // Total without unique code (Unique code is eliminated as requested)
+  double get paymentAmount => totalAmount;
 
   bool get isPaid => status == ContributionStatus.paid;
   bool get isOverdue => status == ContributionStatus.late || status == ContributionStatus.missed;
@@ -72,6 +75,10 @@ class ContributionModel extends Equatable {
         orElse: () => ContributionStatus.pending,
       ),
       notes: data['notes'],
+      paymentMethod: PaymentMethod.values.firstWhere(
+        (e) => e.name == (data['paymentMethod'] ?? 'manual'),
+        orElse: () => PaymentMethod.manual,
+      ),
       uniqueCode: data['uniqueCode'] ?? 0,
       paymentProofUrl: data['paymentProofUrl'],
       submittedAt: data['submittedAt'] != null
@@ -94,6 +101,7 @@ class ContributionModel extends Equatable {
       'paidAt': paidAt != null ? Timestamp.fromDate(paidAt!) : null,
       'status': status.name,
       'notes': notes,
+      'paymentMethod': paymentMethod.name,
       'uniqueCode': uniqueCode,
       'paymentProofUrl': paymentProofUrl,
       'submittedAt': submittedAt != null ? Timestamp.fromDate(submittedAt!) : null,
@@ -114,6 +122,7 @@ class ContributionModel extends Equatable {
     DateTime? paidAt,
     ContributionStatus? status,
     String? notes,
+    PaymentMethod? paymentMethod,
     int? uniqueCode,
     String? paymentProofUrl,
     DateTime? submittedAt,
@@ -132,6 +141,7 @@ class ContributionModel extends Equatable {
       paidAt: paidAt ?? this.paidAt,
       status: status ?? this.status,
       notes: notes ?? this.notes,
+      paymentMethod: paymentMethod ?? this.paymentMethod,
       uniqueCode: uniqueCode ?? this.uniqueCode,
       paymentProofUrl: paymentProofUrl ?? this.paymentProofUrl,
       submittedAt: submittedAt ?? this.submittedAt,
@@ -153,6 +163,7 @@ class ContributionModel extends Equatable {
         paidAt,
         status,
         notes,
+        paymentMethod,
         uniqueCode,
         paymentProofUrl,
         submittedAt,

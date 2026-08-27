@@ -1,6 +1,7 @@
 {
   "projects": {
-    "microfintech": "microfintech-paguyuban"
+    "dev": "microfintech-paguyuban",
+    "prod": "microfintech-prod"
   },
   "targets": {},
   "etags": {}

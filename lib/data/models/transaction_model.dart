@@ -11,12 +11,18 @@ enum TransactionType {
   expense, // Pengeluaran kas
 }
 
+enum PaymentMethod {
+  manual,
+  midtrans,
+}
+
 class TransactionModel extends Equatable {
   final String id;
   final String tenantId;
   final String? memberId;
   final String? memberName;
   final TransactionType type;
+  final PaymentMethod paymentMethod;
   final double amount;
   final String description;
   final String? referenceId; // ID of related contribution/arisan
@@ -30,6 +36,7 @@ class TransactionModel extends Equatable {
     this.memberId,
     this.memberName,
     required this.type,
+    this.paymentMethod = PaymentMethod.manual,
     required this.amount,
     required this.description,
     this.referenceId,
@@ -60,6 +67,10 @@ class TransactionModel extends Equatable {
         (e) => e.name == data['type'],
         orElse: () => TransactionType.deposit,
       ),
+      paymentMethod: PaymentMethod.values.firstWhere(
+        (e) => e.name == (data['paymentMethod'] ?? 'manual'),
+        orElse: () => PaymentMethod.manual,
+      ),
       amount: (data['amount'] ?? 0).toDouble(),
       description: data['description'] ?? '',
       referenceId: data['referenceId'],
@@ -75,6 +86,7 @@ class TransactionModel extends Equatable {
       'memberId': memberId,
       'memberName': memberName,
       'type': type.name,
+      'paymentMethod': paymentMethod.name,
       'amount': amount,
       'description': description,
       'referenceId': referenceId,
@@ -110,6 +122,7 @@ class TransactionModel extends Equatable {
         memberId,
         memberName,
         type,
+        paymentMethod,
         amount,
         description,
         referenceId,

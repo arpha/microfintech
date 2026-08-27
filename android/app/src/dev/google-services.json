@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "134888744880",
+    "project_id": "microfintech-paguyuban",
+    "storage_bucket": "microfintech-paguyuban.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:134888744880:android:0a77cd1b929c1675699875",
+        "android_client_info": {
+          "package_name": "com.paguyuban.microfintech"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCZhKweRMUGzitIFGIFOcWJaefoKLq1B8Q"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:134888744880:android:32fbcf758fb572a6699875",
+        "android_client_info": {
+          "package_name": "com.paguyuban.microfintech.dev"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCZhKweRMUGzitIFGIFOcWJaefoKLq1B8Q"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

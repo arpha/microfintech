@@ -34,12 +34,8 @@ class EmergencyAlarmService {
       );
       await _player.setAudioContext(audioContext);
       
-      // Play from asset (make sure to add assets/audio/alarm.mp3)
-      // If no asset, we can try a fallback or just log error for now
-      // For now, we assume the asset exists. 
-      // If you don't have a file yet, we can try a url for testing
-       await _player.play(UrlSource('https://www.soundjay.com/buttons/sounds/beep-09.mp3')); // Placeholder URL
-      // await _player.play(AssetSource('audio/alarm.mp3')); 
+      // Play from local asset for reliability
+      await _player.play(AssetSource('audio/alarm.mp3')); 
       
       _isPlaying = true;
       if (kDebugMode) {

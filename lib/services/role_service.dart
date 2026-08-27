@@ -12,40 +12,58 @@ class RoleService {
   // Check if user is regular member
   bool get isMember => currentUser?.isMember ?? false;
 
+  // Check if user is ketua
+  bool get isKetua => currentUser?.isKetua ?? false;
+
+  // Check if user is superadmin
+  bool get isSuperAdmin => currentUser?.role == UserRole.superadmin;
+
+  // Check if user is bendahara
+  bool get isBendahara => currentUser?.isBendahara ?? false;
+
   // Check if user is pending approval
   bool get isPending => currentUser?.isPending ?? false;
+
+  /// Check if user can manage financial tasks (Bendahara only, not Ketua)
+  bool get canManageFinances => (isAdmin || isSuperAdmin) && !isKetua;
 
   // === Feature Permissions ===
 
   /// Can view all members list
-  bool get canViewAllMembers => isAdmin;
+  bool get canViewAllMembers => isAdmin || isSuperAdmin || isMember;
 
-  /// Can add/edit/delete members
-  bool get canManageMembers => currentUser?.isKetua ?? false;
+  /// Can add new members (Ketua or Superadmin)
+  bool get canAddMembers => isKetua || isSuperAdmin;
+
+  /// Can edit existing members (Admin = Ketua + Bendahara)
+  bool get canEditMembers => isAdmin || isSuperAdmin;
+
+  /// Can delete members (Ketua or Superadmin)
+  bool get canDeleteMembers => isKetua || isSuperAdmin;
 
   /// Can generate monthly contributions
-  bool get canGenerateContributions => isAdmin;
+  bool get canGenerateContributions => isBendahara || isSuperAdmin;
 
   /// Can confirm payment for any member
-  bool get canConfirmPayments => isAdmin;
+  bool get canConfirmPayments => isBendahara || isSuperAdmin;
 
   /// Can view all contributions (not just own)
-  bool get canViewAllContributions => isAdmin;
+  bool get canViewAllContributions => isBendahara || isSuperAdmin;
 
   /// Can create arisan and manage rounds
-  bool get canManageArisan => isAdmin;
+  bool get canManageArisan => isBendahara || isSuperAdmin;
 
   /// Can perform arisan draw
-  bool get canDrawArisan => isAdmin;
+  bool get canDrawArisan => isBendahara || isSuperAdmin;
 
   /// Can view all transactions
-  bool get canViewAllTransactions => isAdmin;
+  bool get canViewAllTransactions => isBendahara || isSuperAdmin;
 
   /// Can export PDF reports
-  bool get canExportPdf => isAdmin;
+  bool get canExportPdf => isBendahara || isSuperAdmin;
 
   /// Can approve pending member registrations
-  bool get canApprovePendingUsers => currentUser?.isKetua ?? false;
+  bool get canApprovePendingUsers => isKetua || isSuperAdmin;
 
   /// Can view dashboard with all data
   bool get canViewFullDashboard => isAdmin;
@@ -53,7 +71,7 @@ class RoleService {
   // === Navigation Visibility ===
 
   /// Show Anggota tab in navigation
-  bool get showMembersTab => isAdmin;
+  bool get showMembersTab => isAdmin || isMember;
 
   /// Show admin features in Iuran page
   bool get showIuranAdminFeatures => isAdmin;

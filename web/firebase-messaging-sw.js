@@ -2,7 +2,7 @@ importScripts('https://www.gstatic.com/firebasejs/10.7.0/firebase-app-compat.js'
 importScripts('https://www.gstatic.com/firebasejs/10.7.0/firebase-messaging-compat.js');
 
 firebase.initializeApp({
-    apiKey: "AIzaSyDJ9Kw6vSsAseM0RSoEZi8JcgFqcFncOm0",
+    apiKey: "AIzaSyCZhKweRMUGzitIFGIFOcWJaefoKLq1B8Q",
     authDomain: "microfintech-paguyuban.firebaseapp.com",
     projectId: "microfintech-paguyuban",
     storageBucket: "microfintech-paguyuban.firebasestorage.app",

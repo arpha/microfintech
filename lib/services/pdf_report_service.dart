@@ -71,7 +71,7 @@ class PdfReportService {
           pw.Text('Pembayaran Lunas', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 14)),
           pw.SizedBox(height: 8),
           if (paidContributions.isNotEmpty)
-            _buildContributionTable(paidContributions)
+            _buildContributionTable(paidContributions, headerColor: PdfColors.green800)
           else
             pw.Text('Tidak ada pembayaran', style: const pw.TextStyle(color: PdfColors.grey)),
           
@@ -81,7 +81,7 @@ class PdfReportService {
           pw.Text('Tunggakan', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 14)),
           pw.SizedBox(height: 8),
           if (unpaidContributions.isNotEmpty)
-            _buildContributionTable(unpaidContributions)
+            _buildContributionTable(unpaidContributions, headerColor: PdfColors.orange800)
           else
             pw.Text('Tidak ada tunggakan', style: const pw.TextStyle(color: PdfColors.grey)),
         ],
@@ -206,54 +206,100 @@ class PdfReportService {
   }) async {
     final pdf = pw.Document();
 
+    // Normalize dates for inclusive filtering (Start 00:00:00 to End 23:59:59)
+    final effectiveStart = DateTime(periodStart.year, periodStart.month, periodStart.day);
+    final effectiveEnd = DateTime(periodEnd.year, periodEnd.month, periodEnd.day, 23, 59, 59);
+
     // 1. Calculate Initial Balance (Saldo Awal)
-    // Income before period (Contributions + Deposits)
-    final prevContribIncome = contributions
+    // Manual Income before period
+    final prevManualContribIncome = contributions
         .where((c) => c.status == ContributionStatus.paid && 
                       c.paidAt != null && 
-                      c.paidAt!.isBefore(periodStart))
+                      c.paidAt!.isBefore(effectiveStart) &&
+                      c.paymentMethod == PaymentMethod.manual)
         .fold<double>(0, (sum, c) => sum + c.totalAmount);
 
-    final prevDepositIncome = transactions
+    final prevManualDepositIncome = transactions
         .where((t) => t.type == TransactionType.deposit && 
-                      t.createdAt.isBefore(periodStart))
+                      t.createdAt.isBefore(effectiveStart) &&
+                      t.paymentMethod == PaymentMethod.manual)
         .fold<double>(0, (sum, t) => sum + t.amount);
         
-    final prevIncome = prevContribIncome + prevDepositIncome;
+    final prevManualIncome = prevManualContribIncome + prevManualDepositIncome;
+
+    // Virtual Income before period
+    final prevVirtualContribIncome = contributions
+        .where((c) => c.status == ContributionStatus.paid && 
+                      c.paidAt != null && 
+                      c.paidAt!.isBefore(effectiveStart) &&
+                      c.paymentMethod == PaymentMethod.midtrans)
+        .fold<double>(0, (sum, c) => sum + c.totalAmount);
+
+    final prevVirtualDepositIncome = transactions
+        .where((t) => t.type == TransactionType.deposit && 
+                      t.createdAt.isBefore(effectiveStart) &&
+                      t.paymentMethod == PaymentMethod.midtrans)
+        .fold<double>(0, (sum, t) => sum + t.amount);
         
-    // Expense before period
-    final prevExpense = transactions
+    final prevVirtualIncome = prevVirtualContribIncome + prevVirtualDepositIncome;
+
+    // Manual Expense before period
+    final prevManualExpense = transactions
         .where((t) => t.type == TransactionType.expense && 
-                      t.createdAt.isBefore(periodStart))
+                      t.createdAt.isBefore(effectiveStart) &&
+                      t.paymentMethod == PaymentMethod.manual)
         .fold<double>(0, (sum, t) => sum + t.amount);
         
-    final initialBalance = prevIncome - prevExpense;
+    // Virtual Expense before period (usually 0, but for completeness)
+    final prevVirtualExpense = transactions
+        .where((t) => t.type == TransactionType.expense && 
+                      t.createdAt.isBefore(effectiveStart) &&
+                      t.paymentMethod == PaymentMethod.midtrans)
+        .fold<double>(0, (sum, t) => sum + t.amount);
+        
+    final initialManualBalance = prevManualIncome - prevManualExpense;
+    final initialVirtualBalance = prevVirtualIncome - prevVirtualExpense;
+    final initialBalance = initialManualBalance + initialVirtualBalance;
 
     // 2. Calculate Current Period Income (Contributions + Deposits)
     final currentPaidContributions = contributions.where((c) => 
         c.status == ContributionStatus.paid && 
         c.paidAt != null && 
-        !c.paidAt!.isBefore(periodStart) && 
-        !c.paidAt!.isAfter(periodEnd)
+        !c.paidAt!.isBefore(effectiveStart) && 
+        !c.paidAt!.isAfter(effectiveEnd)
     ).toList();
     
-    final currentContribIncome = currentPaidContributions.fold<double>(0, (sum, c) => sum + c.totalAmount);
+    final currentManualIncome = currentPaidContributions
+        .where((c) => c.paymentMethod == PaymentMethod.manual)
+        .fold<double>(0, (sum, c) => sum + c.totalAmount);
+    
+    final currentVirtualIncome = currentPaidContributions
+        .where((c) => c.paymentMethod == PaymentMethod.midtrans)
+        .fold<double>(0, (sum, c) => sum + c.totalAmount);
 
     final currentDeposits = transactions.where((t) => 
         t.type == TransactionType.deposit && 
-        !t.createdAt.isBefore(periodStart) && 
-        !t.createdAt.isAfter(periodEnd)
+        !t.createdAt.isBefore(effectiveStart) && 
+        !t.createdAt.isAfter(effectiveEnd)
     ).toList();
 
-    final currentDepositIncome = currentDeposits.fold<double>(0, (sum, t) => sum + t.amount);
+    final currentManualDepositIncome = currentDeposits
+        .where((t) => t.paymentMethod == PaymentMethod.manual)
+        .fold<double>(0, (sum, t) => sum + t.amount);
+        
+    final currentVirtualDepositIncome = currentDeposits
+        .where((t) => t.paymentMethod == PaymentMethod.midtrans)
+        .fold<double>(0, (sum, t) => sum + t.amount);
     
-    final currentIncome = currentContribIncome + currentDepositIncome;
+    final totalCurrentManualIncome = currentManualIncome + currentManualDepositIncome;
+    final totalCurrentVirtualIncome = currentVirtualIncome + currentVirtualDepositIncome;
+    final currentIncome = totalCurrentManualIncome + totalCurrentVirtualIncome;
 
     // 3. Calculate Current Period Expenses
     final currentExpenses = transactions.where((t) => 
         t.type == TransactionType.expense && 
-        !t.createdAt.isBefore(periodStart) && 
-        !t.createdAt.isAfter(periodEnd)
+        !t.createdAt.isBefore(effectiveStart) && 
+        !t.createdAt.isAfter(effectiveEnd)
     ).toList();
     
     final currentExpense = currentExpenses.fold<double>(0, (sum, t) => sum + t.amount);
@@ -265,7 +311,9 @@ class PdfReportService {
     // Usually "Tunggakan" means "Debt that exists NOW". 
     // But if it's a monthly report, maybe "Tunggakan bulan ini"?
     // Existing logic was "All Unpaid". Let's keep "All Unpaid" for now as it's safer for "Reminder".
+    print('PDF DEBUG: Total contributions: ${contributions.length}');
     final unpaidContributions = contributions.where((c) => c.status != ContributionStatus.paid).toList();
+    print('PDF DEBUG: Unpaid contributions: ${unpaidContributions.length}');
     final totalUnpaid = unpaidContributions.fold<double>(0, (sum, c) => sum + c.totalAmount);
 
     // 5. Final Balance
@@ -320,7 +368,7 @@ class PdfReportService {
           pw.Text('Rincian Pemasukan (Iuran)', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 14)),
           pw.SizedBox(height: 8),
           if (currentPaidContributions.isNotEmpty)
-            _buildContributionTable(currentPaidContributions)
+            _buildContributionTable(currentPaidContributions, headerColor: PdfColors.green800)
           else
             pw.Text('Tidak ada pemasukan iuran periode ini', style: const pw.TextStyle(color: PdfColors.grey)),
           
@@ -330,7 +378,7 @@ class PdfReportService {
           if (currentDeposits.isNotEmpty) ...[
             pw.Text('Rincian Pemasukan Lainnya', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 14)),
             pw.SizedBox(height: 8),
-            _buildExpenseTable(currentDeposits), // Re-using expense table format (Date, Desc, Amount)
+            _buildExpenseTable(currentDeposits, headerColor: PdfColors.green800), // Re-using expense table format (Date, Desc, Amount)
             pw.SizedBox(height: 20),
           ],
 
@@ -348,7 +396,7 @@ class PdfReportService {
           pw.Text('Daftar Tunggakan (Outstanding)', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 14)),
           pw.SizedBox(height: 8),
           if (unpaidContributions.isNotEmpty)
-            _buildContributionTable(unpaidContributions) 
+            _buildContributionTable(unpaidContributions, headerColor: PdfColors.orange800) 
           else
             pw.Text('Tidak ada tunggakan', style: const pw.TextStyle(color: PdfColors.grey)),
         ],
@@ -358,10 +406,10 @@ class PdfReportService {
     await Printing.layoutPdf(onLayout: (format) async => pdf.save());
   }
 
-  pw.Widget _buildExpenseTable(List<TransactionModel> expenses) {
+  pw.Widget _buildExpenseTable(List<TransactionModel> expenses, {PdfColor headerColor = PdfColors.red800}) {
     return pw.TableHelper.fromTextArray(
       headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white),
-      headerDecoration: const pw.BoxDecoration(color: PdfColors.red800),
+      headerDecoration: pw.BoxDecoration(color: headerColor),
       cellPadding: const pw.EdgeInsets.all(6),
       cellAlignments: {
         0: pw.Alignment.centerLeft,
@@ -377,22 +425,26 @@ class PdfReportService {
     );
   }
 
-  pw.Widget _buildContributionTable(List<ContributionModel> contributions) {
+  pw.Widget _buildContributionTable(List<ContributionModel> contributions, {PdfColor headerColor = PdfColors.blueGrey800}) {
     return pw.TableHelper.fromTextArray(
       headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white),
-      headerDecoration: const pw.BoxDecoration(color: PdfColors.blueGrey800),
+      headerDecoration: pw.BoxDecoration(color: headerColor),
       cellPadding: const pw.EdgeInsets.all(6),
       cellAlignments: {
         0: pw.Alignment.centerLeft,
         1: pw.Alignment.center,
         2: pw.Alignment.centerRight,
-        3: pw.Alignment.center,
+        3: pw.Alignment.centerRight,
+        4: pw.Alignment.centerLeft,
+        5: pw.Alignment.center,
       },
-      headers: ['Nama', 'Periode', 'Nominal', 'Status'],
+      headers: ['Nama', 'Periode', 'Tgl Bayar', 'Nominal', 'Metode', 'Status'],
       data: contributions.map((c) => [
         c.memberName,
         dateFormat.format(c.periodDate),
+        c.paidAt != null ? dateFormat.format(c.paidAt!) : '-',
         currencyFormat.format(c.totalAmount),
+        _formatPaymentMethod(c.paymentMethod),
         c.status == ContributionStatus.paid ? 'Lunas' : 'Belum',
       ]).toList(),
     );
@@ -428,6 +480,7 @@ class PdfReportService {
                 // Details
                 _buildReceiptRow('No. Transaksi', '#${contribution.uniqueCode}'),
                 _buildReceiptRow('Tanggal Bayar', contribution.paidAt != null ? dateFormat.format(contribution.paidAt!) : '-'),
+                _buildReceiptRow('Metode Bayar', _formatPaymentMethod(contribution.paymentMethod)),
                 _buildReceiptRow('Diterima Dari', contribution.memberName),
                 pw.SizedBox(height: 10),
                 pw.Divider(borderStyle: pw.BorderStyle.dashed),
@@ -447,7 +500,7 @@ class PdfReportService {
                 // Note if any
                 if (contribution.notes != null && contribution.notes!.isNotEmpty) ...[
                    pw.SizedBox(height: 10),
-                   pw.Text('Catatan: ${contribution.notes}', style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey, fontStyle: pw.FontStyle.italic)),
+                   pw.Text('Catatan: ${contribution.notes}', style: pw.TextStyle(fontSize: 10, color: PdfColors.grey, fontStyle: pw.FontStyle.italic)),
                 ],
 
                 pw.Spacer(),
@@ -484,5 +537,15 @@ class PdfReportService {
         ],
       ),
     );
+  }
+
+  String _formatPaymentMethod(PaymentMethod method) {
+    switch (method) {
+      case PaymentMethod.midtrans:
+        return 'Otomatis';
+      case PaymentMethod.manual:
+      default:
+        return 'Manual';
+    }
   }
 }

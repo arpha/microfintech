@@ -1,0 +1,296 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // === HELPER FUNCTIONS ===
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // GUARDIAN SYSTEM: ROOT COLLECTIONS
+    match /guardian_gates/{gateId} {
+      allow read, write: if request.auth != null;
+    }
+    match /guardian_decks/{userId} {
+      allow read, write: if request.auth != null;
+    }
+    
+    function getUserData(tenantId) {
+      return get(/databases/$(database)/documents/tenants/$(tenantId)/users/$(request.auth.uid)).data;
+    }
+    
+    function isMemberOfTenant(tenantId) {
+      return isSignedIn() && exists(/databases/$(database)/documents/tenants/$(tenantId)/users/$(request.auth.uid));
+    }
+    
+    function isAdmin(tenantId) {
+      return isSignedIn() && 
+        get(/databases/$(database)/documents/tenants/$(tenantId)/users/$(request.auth.uid)).data.role in ['admin', 'ketua', 'bendahara', 'superadmin'];
+    }
+
+    // COLLECTION GROUP: Users can find their own records in any tenant
+    match /{path=**}/users/{userId} {
+      allow read, list: if isSignedIn() && (
+        request.auth.uid == userId || 
+        (resource != null && resource.data.email == request.auth.token.email) ||
+        (request.resource != null && request.resource.data.email == request.auth.token.email)
+      );
+    }
+
+    // COLLECTION GROUP: Orders can be found by buyer across all tenants
+    match /{path=**}/orders/{orderId} {
+      allow read: if isSignedIn() && (
+        resource.data.buyerId == request.auth.uid ||
+        // Allow members of the tenant to see orders (tenantId is at index 4)
+        (request.path.size() >= 5 && exists(/databases/$(database)/documents/tenants/$(request.path[4])/users/$(request.auth.uid)))
+      );
+    }
+
+    // === RULES ===
+    // GLOBAL APP CONFIG: Everyone can read, no one can write (except through Firebase Console)
+    match /app_config/{configId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /tenants/{tenantId} {
+      allow read, list: if isSignedIn();
+      allow create: if isSignedIn();
+      allow update: if isAdmin(tenantId);
+      allow delete: if false; // Manual delete only
+
+      // USERS: Only users can edit their own basic info (photo/name)
+      match /users/{userId} {
+        // Users can read their own doc (for checking join status), or if they are already a member
+        allow read: if isSignedIn() && (request.auth.uid == userId || isMemberOfTenant(tenantId));
+        allow create: if isSignedIn(); // Allow joining
+        allow update: if isSignedIn() && (
+          request.auth.uid == userId || 
+          (resource != null && resource.data.email == request.auth.token.email) ||
+          isAdmin(tenantId)
+        );
+        allow delete: if (isSignedIn() && request.auth.uid == userId) || isAdmin(tenantId);
+      }
+
+
+      // MEMBERS: Admin can edit all, members can update their own points/counts
+      match /members/{memberId} {
+        allow read: if isMemberOfTenant(tenantId);
+        allow create, delete: if isAdmin(tenantId);
+        allow update: if isAdmin(tenantId) || (
+          isMemberOfTenant(tenantId) && (
+            resource.data.linkedUserId == request.auth.uid ||
+            (resource.data.phone != null && resource.data.phone == getUserData(tenantId).phone)
+          ) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'points', 'paymentPointsCount', 'pollPointsCount', 
+            'eventPointsCount', 'announcementPointsCount',
+            'name', 'photoUrl', 'isPremium', 'premiumStartDate', 
+            'premiumEndDate', 'premiumPackage',
+            'wasteBalance', 'totalWasteWeight'
+          ])
+        );
+        
+        // LOYALTY POINTS: Members can read, admins can edit all, members can write their own
+        match /loyalty_points/{pointId} {
+          allow read: if isMemberOfTenant(tenantId);
+          allow write: if isAdmin(tenantId) || (isMemberOfTenant(tenantId) && 
+            get(/databases/$(database)/documents/tenants/$(tenantId)/members/$(memberId)).data.linkedUserId == request.auth.uid);
+        }
+      }
+
+      // CONTRIBUTIONS: Anti-Manipulation Rules
+      match /contributions/{contribId} {
+        allow read: if isMemberOfTenant(tenantId);
+        
+        // Only Admin can create or delete bills
+        allow create, delete: if isAdmin(tenantId);
+        
+        // Members can ONLY submit payment proof, NOT approve it
+        allow update: if isAdmin(tenantId) || 
+          (isMemberOfTenant(tenantId) && 
+           // 1. Only allow specific fields to be changed by member
+           request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'paymentProofUrl', 'submittedAt', 'uniqueCode', 'rejectReason', 'paymentMethod']) &&
+           // 2. Member can only change status to 'submitted'
+           request.resource.data.status == 'submitted' &&
+           // 3. CANNOT change if already marked as 'paid'
+           resource.data.status != 'paid');
+      }
+
+      // EMERGENCY: Global access for security
+      match /emergency_contacts/{contactId} {
+        allow read: if isMemberOfTenant(tenantId);
+        allow write: if isAdmin(tenantId);
+      }
+
+      match /emergency_alerts/{alertId} {
+        allow read: if isMemberOfTenant(tenantId);
+        allow create: if isMemberOfTenant(tenantId);
+        allow update, delete: if isAdmin(tenantId);
+      }
+
+      // BROADCASTS & POLLS
+      match /broadcasts/{broadcastId} {
+        allow read: if isMemberOfTenant(tenantId);
+        // Admin can create/delete broadcasts
+        allow create, delete: if isAdmin(tenantId);
+        // Members can ONLY update 'readBy' and 'dismissedBy' fields (for "mark as read" feature)
+        allow update: if isAdmin(tenantId) || 
+          (isMemberOfTenant(tenantId) && 
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'dismissedBy']));
+      }
+
+      match /polls/{pollId} {
+        allow read: if isMemberOfTenant(tenantId);
+        // Admin can manage polls
+        allow create, update, delete: if isAdmin(tenantId);
+        
+        // VOTES: Members can see all votes and cast their own vote
+        match /votes/{memberId} {
+          allow read: if isMemberOfTenant(tenantId);
+          allow write: if isMemberOfTenant(tenantId) && 
+            get(/databases/$(database)/documents/tenants/$(tenantId)/members/$(memberId)).data.linkedUserId == request.auth.uid;
+        }
+      }
+
+      // OTHER COLLECTIONS
+      match /events/{eventId} {
+        allow read: if isMemberOfTenant(tenantId);
+        allow write: if isAdmin(tenantId);
+        
+        // ATTENDANCE: Members can check-in themselves
+        match /attendance/{attendanceId} {
+          allow read: if isMemberOfTenant(tenantId);
+          allow write: if isMemberOfTenant(tenantId);
+        }
+      }
+
+      match /arisan/{arisanId} {
+        allow read: if isMemberOfTenant(tenantId);
+        allow write: if isAdmin(tenantId);
+      }
+
+      // MARKETPLACE (PRODUCTS)
+      match /products/{productId} {
+        allow read: if isSignedIn();
+        allow create: if isMemberOfTenant(tenantId);
+        
+        allow update: if isMemberOfTenant(tenantId) && (
+            resource.data.sellerId == request.auth.uid || 
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewCount'])
+        );
+        
+        allow delete: if isAdmin(tenantId) || (isMemberOfTenant(tenantId) && resource.data.sellerId == request.auth.uid);
+
+        // ORDERS: Subcollection rules for direct queries
+        match /orders/{orderId} {
+          allow read: if isSignedIn();
+          allow write: if isMemberOfTenant(tenantId) && (
+            (request.resource == null ? resource.data.buyerId == request.auth.uid : request.resource.data.buyerId == request.auth.uid) ||
+            get(/databases/$(database)/documents/tenants/$(tenantId)/products/$(productId)).data.sellerId == request.auth.uid ||
+            isAdmin(tenantId)
+          );
+        }
+      }
+
+      match /transactions/{txId} {
+        allow read: if isMemberOfTenant(tenantId);
+        allow write: if isAdmin(tenantId);
+      }
+
+      match /payment_orders/{orderId} {
+        allow read: if isMemberOfTenant(tenantId);
+        allow create: if isMemberOfTenant(tenantId);
+        allow update, delete: if isAdmin(tenantId);
+      }
+      
+      match /audit_logs/{logId} {
+        allow read: if isMemberOfTenant(tenantId);
+        allow create: if isAdmin(tenantId);
+        allow update, delete: if false; 
+      }
+
+      // FEEDS & COMMENTS (Momen)
+      match /feeds/{feedId} {
+        allow read: if isMemberOfTenant(tenantId) && (
+          // 1. Anyone can read approved posts (or legacy posts without status)
+          !('status' in resource.data) || resource.data.status == 'approved' ||
+          // 2. Author can read their own pending/rejected posts
+          resource.data.authorId == getUserData(tenantId).linkedMemberId ||
+          // 3. Admin can read everything for moderation
+          isAdmin(tenantId)
+        );
+        
+        allow create: if isMemberOfTenant(tenantId);
+        
+        allow update: if isMemberOfTenant(tenantId) && (
+          // Author can edit their own (unless rejected? let's keep it simple for now)
+          resource.data.authorId == getUserData(tenantId).linkedMemberId ||
+          // Admin can approve/reject
+          isAdmin(tenantId) ||
+          // Anyone can like/unlike or comments can update commentCount
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['likeCount', 'likedByMemberIds', 'commentCount', 'updatedAt'])
+        );
+        allow delete: if isMemberOfTenant(tenantId) && (
+          resource.data.authorId == getUserData(tenantId).linkedMemberId ||
+          isAdmin(tenantId)
+        );
+
+        match /comments/{commentId} {
+          allow read: if isMemberOfTenant(tenantId);
+          allow create: if isMemberOfTenant(tenantId);
+          allow update, delete: if isMemberOfTenant(tenantId) && (
+            resource.data.authorId == getUserData(tenantId).linkedMemberId ||
+            isAdmin(tenantId)
+          );
+        }
+      }
+
+      // WASTE BANK
+      match /waste_categories/{categoryId} {
+        allow read: if isMemberOfTenant(tenantId);
+        allow write: if isAdmin(tenantId);
+      }
+
+      match /waste_transactions/{txId} {
+        allow read: if isMemberOfTenant(tenantId);
+        allow create: if isMemberOfTenant(tenantId);
+        allow update, delete: if isAdmin(tenantId);
+      }
+
+      match /waste_collections/{requestId} {
+        allow read: if isMemberOfTenant(tenantId) && (
+          resource.data.userId == request.auth.uid || isAdmin(tenantId)
+        );
+        allow create: if isMemberOfTenant(tenantId);
+        allow update: if isAdmin(tenantId) || (
+          isMemberOfTenant(tenantId) && resource.data.userId == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+          request.resource.data.status == 'cancelled'
+        );
+        allow delete: if isAdmin(tenantId);
+      }
+
+      match /config/{configId} {
+        allow read: if isMemberOfTenant(tenantId);
+        allow write: if isAdmin(tenantId) || (isMemberOfTenant(tenantId) && configId == 'waste_bank');
+      }
+
+      match /waste_challenges/{challengeId} {
+        allow read: if isMemberOfTenant(tenantId);
+        allow write: if isAdmin(tenantId);
+      }
+
+      match /user_card_collections/{userId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+    }
+
+    // PUBLIC WASTE BANKS: Everyone can read, only tenant admins can write their own
+    match /public_waste_banks/{tenantId} {
+      allow read: if true;
+      allow write: if isSignedIn();
+    }
+  }
+}

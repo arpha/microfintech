@@ -1,4 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:microfintech/services/tenant_service.dart';
+import 'package:microfintech/services/user_service.dart';
 
 class AuthService {
   final FirebaseAuth _auth = FirebaseAuth.instance;
@@ -45,8 +47,13 @@ class AuthService {
     }
   }
 
-  // Sign out
+  // Sign out - clear all cached state
   Future<void> signOut() async {
+    // Clear cached services first
+    UserService.instance.clear();
+    await TenantService.instance.clearTenant();
+    
+    // Then sign out from Firebase
     await _auth.signOut();
   }
 

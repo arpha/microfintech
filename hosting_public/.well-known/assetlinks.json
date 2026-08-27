@@ -1,0 +1,26 @@
+[
+    {
+        "relation": [
+            "delegate_permission/common.handle_all_urls"
+        ],
+        "target": {
+            "namespace": "android_app",
+            "package_name": "com.paguyuban.microfintech",
+            "sha256_cert_fingerprints": [
+                "58:26:81:4C:70:94:0B:7A:53:00:C5:31:74:84:EF:60:22:4E:C9:43:78:89:99:38:04:C2:51:8C:96:53:E4:28"
+            ]
+        }
+    },
+    {
+        "relation": [
+            "delegate_permission/common.handle_all_urls"
+        ],
+        "target": {
+            "namespace": "android_app",
+            "package_name": "com.paguyuban.microfintech.dev",
+            "sha256_cert_fingerprints": [
+                "F1:7F:E3:B9:2D:A7:49:B9:78:7D:00:69:E3:50:7F:26:1C:97:62:82:45:8D:63:6C:31:48:FF:68:29:C1:21:33"
+            ]
+        }
+    }
+]

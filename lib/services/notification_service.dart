@@ -1,42 +1,72 @@
+import 'dart:async';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'dart:typed_data';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:microfintech/app/routes.dart';
 import 'package:microfintech/services/emergency_alarm_service.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:microfintech/services/firestore_service.dart';
 
 class NotificationService {
   final FirebaseMessaging _messaging = FirebaseMessaging.instance;
   
+  // Debounce for emergency alerts to prevent duplicate pages
+  String? _lastEmergencyAlertId;
+  DateTime? _lastEmergencyAlertTime;
+  
   // Initialize notification service
   Future<void> initialize() async {
-    // Request permission for iOS
-    final settings = await _messaging.requestPermission(
-      alert: true,
-      badge: true,
-      sound: true,
-    );
-    
-    if (kDebugMode) {
-      print('Notification permission: ${settings.authorizationStatus}');
-    }
-    
-    // Get FCM token for this device
-    final token = await _messaging.getToken();
-    if (kDebugMode) {
-      print('FCM Token: $token');
-    }
-    
-    // Handle foreground messages
-    FirebaseMessaging.onMessage.listen(_handleForegroundMessage);
-    
-    // Handle background opened messages
-    FirebaseMessaging.onMessageOpenedApp.listen(_handleBackgroundMessage);
-    
-    // Check for initial message (app opened from terminated state via notification)
-    final initialMessage = await _messaging.getInitialMessage();
-    if (initialMessage != null) {
-      _handleBackgroundMessage(initialMessage);
+    try {
+      // Request permission
+      // On Web, this triggers the browser permission dialog.
+      try {
+        await _messaging.requestPermission(
+          alert: true,
+          badge: true,
+          sound: true,
+        ).timeout(const Duration(seconds: 5));
+      } catch (e) {
+        debugPrint('NotificationService: Permission request error/timeout: $e');
+      }
+      
+      // Get FCM token for this device
+      // CRITICAL: Web often requires a vapidKey. If getToken hangs, the app hangs.
+      final token = await _messaging.getToken(
+        // vapidKey: "YOUR_VAPID_KEY_HERE",
+      ).timeout(const Duration(seconds: 5), onTimeout: () {
+        debugPrint('NotificationService: GetToken timed out');
+        return null;
+      });
+
+      if (kDebugMode) {
+        print('FCM Token: $token');
+      }
+
+      // Save token to firestore if user is logged in
+      if (token != null) {
+        final uid = FirebaseAuth.instance.currentUser?.uid;
+        if (uid != null) {
+          // Fire and forget to not block startup
+          FirestoreService().saveDeviceTokenToAllTenants(uid, token).catchError((e) {
+            debugPrint('NotificationService: Failed to save token: $e');
+          });
+        }
+      }
+      
+      // Handle foreground messages
+      FirebaseMessaging.onMessage.listen(_handleForegroundMessage);
+      
+      // Handle background opened messages
+      FirebaseMessaging.onMessageOpenedApp.listen(_handleBackgroundMessage);
+      
+      // Check for initial message (app opened from terminated state via notification)
+      final initialMessage = await _messaging.getInitialMessage();
+      if (initialMessage != null) {
+        _handleBackgroundMessage(initialMessage);
+      }
+    } catch (e) {
+      debugPrint('NotificationService: Error during initialization: $e');
     }
   }
   
@@ -73,8 +103,9 @@ class NotificationService {
       return;
     }
     
-    // Show in-app notification or snackbar here
-    // You can use a callback to notify the UI
+    // Show in-app notification (snackbar)
+    // We can use a global key or just print for now if no UI callback setup
+    print("New Notification: ${message.notification?.title}");
   }
   
   void _handleBackgroundMessage(RemoteMessage message) {
@@ -83,13 +114,64 @@ class NotificationService {
       print('Data: ${message.data}');
     }
     
-    // Navigate to specific screen based on notification data
-    if (message.data['type'] == 'emergency') {
+    final type = message.data['type'];
+    final tenantId = message.data['tenantId'];
+
+    // 1. Emergency
+    if (type == 'emergency') {
       _triggerEmergencyAlert(message.data);
+      return;
+    }
+
+    // 2. Tenant Switching (if needed)
+    if (tenantId != null) {
+      // We might need to switch tenant first usually, 
+      // but let the page handle it or user can do it manually.
+      // Ideally, we force switch if possible, currently we just assume context.
+    }
+
+    // 3. Navigation Logic
+    if (type == 'payment_validation') {
+      appRouter.push('/pending-payments');
+    } else if (type == 'member_validation') {
+       appRouter.push('/pending-users');
+    } else if (type == 'contribution_detail' || type == 'contribution_list') {
+       appRouter.push('/contributions');
+    } else if (type == 'profile') {
+       appRouter.go('/profile'); 
+    } else if (type == 'admin_collections') {
+       appRouter.push('/waste-bank/admin-collections');
+    } else if (type == 'waste_collection_history') {
+       appRouter.push('/waste-bank/request-collection');
+    } else if (type == 'poll') {
+       final pollId = message.data['pollId'];
+       if (pollId != null && pollId.toString().isNotEmpty) {
+         appRouter.push('/polls/$pollId');
+       } else {
+         appRouter.push('/polls');
+       }
     }
   }
 
   void _triggerEmergencyAlert(Map<String, dynamic> data) {
+    final alertId = data['alertId'] as String?;
+    final now = DateTime.now();
+    
+    // Debounce: Skip if same alertId within 5 seconds
+    if (alertId != null && alertId == _lastEmergencyAlertId) {
+      if (_lastEmergencyAlertTime != null && 
+          now.difference(_lastEmergencyAlertTime!).inSeconds < 5) {
+        if (kDebugMode) {
+          print('Skipping duplicate emergency alert: $alertId');
+        }
+        return;
+      }
+    }
+    
+    // Update tracking
+    _lastEmergencyAlertId = alertId;
+    _lastEmergencyAlertTime = now;
+    
     // Start Alarm
     EmergencyAlarmService().startAlarm();
     
@@ -113,7 +195,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     
     // Android Initialization
     const AndroidInitializationSettings initializationSettingsAndroid =
-        AndroidInitializationSettings('@mipmap/ic_launcher');
+        AndroidInitializationSettings('ic_notification');
         
     const InitializationSettings initializationSettings = InitializationSettings(
       android: initializationSettingsAndroid,
@@ -147,7 +229,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       importance: Importance.max,
       priority: Priority.max,
       ticker: 'ticker',
-      fullScreenIntent: true,
+      fullScreenIntent: false,
       category: AndroidNotificationCategory.call,
       visibility: NotificationVisibility.public,
       // Use default sound or custom raw resource 'alarm'

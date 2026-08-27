@@ -8,6 +8,11 @@ class TenantModel extends Equatable {
   final String createdBy;
   final DateTime createdAt;
   final TenantConfig config;
+  final bool isPremium;
+  final DateTime? premiumStartDate;
+  final DateTime? premiumEndDate;
+  final String? premiumPackage;
+  final bool isAutoRenewing;
 
   const TenantModel({
     required this.id,
@@ -16,6 +21,11 @@ class TenantModel extends Equatable {
     required this.createdBy,
     required this.createdAt,
     required this.config,
+    this.isPremium = false,
+    this.premiumStartDate,
+    this.premiumEndDate,
+    this.premiumPackage,
+    this.isAutoRenewing = false,
   });
 
   factory TenantModel.fromFirestore(DocumentSnapshot doc) {
@@ -27,6 +37,15 @@ class TenantModel extends Equatable {
       createdBy: data['createdBy'] ?? '',
       createdAt: (data['createdAt'] as Timestamp).toDate(),
       config: TenantConfig.fromMap(data['config'] ?? {}),
+      isPremium: data['isPremium'] ?? false,
+      premiumStartDate: data['premiumStartDate'] != null 
+          ? (data['premiumStartDate'] as Timestamp).toDate() 
+          : null,
+      premiumEndDate: data['premiumEndDate'] != null 
+          ? (data['premiumEndDate'] as Timestamp).toDate() 
+          : null,
+      premiumPackage: data['premiumPackage'],
+      isAutoRenewing: data['isAutoRenewing'] ?? false,
     );
   }
 
@@ -37,11 +56,62 @@ class TenantModel extends Equatable {
       'createdBy': createdBy,
       'createdAt': Timestamp.fromDate(createdAt),
       'config': config.toMap(),
+      'isPremium': isPremium,
+      'premiumStartDate': premiumStartDate != null ? Timestamp.fromDate(premiumStartDate!) : null,
+      'premiumEndDate': premiumEndDate != null ? Timestamp.fromDate(premiumEndDate!) : null,
+      'premiumPackage': premiumPackage,
+      'isAutoRenewing': isAutoRenewing,
     };
   }
 
+  TenantModel copyWith({
+    String? id,
+    String? name,
+    String? logo,
+    String? createdBy,
+    DateTime? createdAt,
+    TenantConfig? config,
+    bool? isPremium,
+    DateTime? premiumStartDate,
+    DateTime? premiumEndDate,
+    String? premiumPackage,
+    bool? isAutoRenewing,
+  }) {
+    return TenantModel(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      logo: logo ?? this.logo,
+      createdBy: createdBy ?? this.createdBy,
+      createdAt: createdAt ?? this.createdAt,
+      config: config ?? this.config,
+      isPremium: isPremium ?? this.isPremium,
+      premiumStartDate: premiumStartDate ?? this.premiumStartDate,
+      premiumEndDate: premiumEndDate ?? this.premiumEndDate,
+      premiumPackage: premiumPackage ?? this.premiumPackage,
+      isAutoRenewing: isAutoRenewing ?? this.isAutoRenewing,
+    );
+  }
+
+  bool get isPremiumActive {
+    if (!isPremium) return false;
+    if (premiumEndDate == null) return true;
+    return DateTime.now().isBefore(premiumEndDate!);
+  }
+
   @override
-  List<Object?> get props => [id, name, logo, createdBy, createdAt, config];
+  List<Object?> get props => [
+        id, 
+        name, 
+        logo, 
+        createdBy, 
+        createdAt, 
+        config,
+        isPremium,
+        premiumStartDate,
+        premiumEndDate,
+        premiumPackage,
+        isAutoRenewing,
+      ];
 }
 
 class TenantConfig extends Equatable {
@@ -59,7 +129,7 @@ class TenantConfig extends Equatable {
   
   // Unique code counter for contributions
   final int uniqueCodeCounter;
-
+  
   const TenantConfig({
     required this.contributionAmount,
     required this.contributionFrequency,
